@@ -9,6 +9,7 @@ Item {
   property color fill: Theme.cPanel
   property color stroke: Theme.cLine
   property bool accentEdge: true
+  property color accent: Theme.cGreen
   property int cut: Theme.chamfer
   // Painted over the corner the cut removes, so a picture laid under a
   // see-through panel is trimmed to the same outline.
@@ -16,7 +17,11 @@ Item {
 
   Shape {
     anchors.fill: parent
-    preferredRendererType: Shape.CurveRenderer
+    // The curve renderer keeps a stale outline when the panel grows after
+    // it is first drawn (a dialog filling in, for one); the outline is
+    // straight lines, which the geometry renderer draws just as well.
+    preferredRendererType: Shape.GeometryRenderer
+    antialiasing: true
     ShapePath {
       fillColor: panel.fill
       strokeColor: panel.stroke
@@ -39,7 +44,7 @@ Item {
     }
     ShapePath {
       fillColor: "transparent"
-      strokeColor: panel.accentEdge ? Theme.cGreen : "transparent"
+      strokeColor: panel.accentEdge ? panel.accent : "transparent"
       strokeWidth: 2
       capStyle: ShapePath.FlatCap
       startX: panel.width - panel.cut; startY: 0.5

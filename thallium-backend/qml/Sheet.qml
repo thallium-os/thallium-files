@@ -1,30 +1,58 @@
 import QtQuick
 import QtQuick.Controls
 
-// The reference's dialog: icon and title with a close button, a
-// cross-ended rule, the content, and a darker footer holding the buttons.
+// The Thallium 81 dialog: a chamfered panel with corner brackets, a header
+// with a mono kicker over the title beside a framed glyph, the content,
+// and a darker footer with the Escape hint and the buttons. `danger`
+// lights the accents in the danger colour, for dialogs that destroy.
 Popup {
   id: sheet
 
   property string title: ""
   property string icon: "folder"
+  // A short line in spaced capitals over the title: what the dialog is.
+  property string kicker: ""
+  property bool danger: false
   default property alias content: body.data
   property alias buttons: footRow.data
   property bool showFooter: true
+  readonly property color tone: sheet.danger ? Theme.cRed : Theme.cGreen
+  // The height the window leaves the dialog; past it the content scrolls.
+  readonly property real room: (Overlay.overlay ? Overlay.overlay.height : 720) - 48
 
   anchors.centerIn: Overlay.overlay
   width: 460
+  height: Math.min(implicitHeight, sheet.room)
+  margins: 24
   modal: true
   focus: true
   padding: 0
 
-  Overlay.modal: Rectangle { color: "#A0000000" }
+  Overlay.modal: Rectangle { color: "#B0000000" }
 
-  background: Rectangle {
-    color: Theme.canvas
-    radius: Theme.radius
-    border.width: 1
-    border.color: Theme.outlineSoft
+  enter: Transition {
+    NumberAnimation { property: "opacity"; from: 0; to: 1; duration: Theme.tFast; easing.type: Easing.OutCubic }
+  }
+  exit: Transition {
+    NumberAnimation { property: "opacity"; from: 1; to: 0; duration: Theme.tFast }
+  }
+
+  background: Item {
+    ChamferPanel {
+      id: frame
+      anchors.fill: parent
+      fill: Theme.cBase
+      stroke: Theme.cLine
+      cut: 18
+      accent: sheet.tone
+    }
+    CornerBrackets {
+      anchors.fill: parent
+      anchors.margins: 7
+      size: 9
+      weight: 1
+      color: sheet.tone
+    }
   }
 
   contentItem: Column {
@@ -32,79 +60,121 @@ Popup {
 
     Item {
       width: parent.width
-      height: 62
-      Icon {
+      height: 76
+
+      // The glyph in a framed square, lit in the accent.
+      Rectangle {
         id: headIcon
         x: 26
         anchors.verticalCenter: parent.verticalCenter
-        name: sheet.icon
-        size: 18
-        shade: 0.75
+        width: 38
+        height: 38
+        color: Qt.rgba(sheet.tone.r, sheet.tone.g, sheet.tone.b, 0.08)
+        border.width: 1
+        border.color: Qt.rgba(sheet.tone.r, sheet.tone.g, sheet.tone.b, 0.45)
+        Icon {
+          anchors.centerIn: parent
+          name: sheet.icon
+          size: 17
+          tint: sheet.tone
+        }
       }
-      Text {
+      Column {
         anchors.left: headIcon.right
-        anchors.leftMargin: 12
+        anchors.leftMargin: 14
         anchors.right: close.left
         anchors.rightMargin: 12
         anchors.verticalCenter: parent.verticalCenter
-        text: sheet.title
-        elide: Text.ElideRight
-        color: Theme.ink
-        font.family: Theme.family
-        font.pixelSize: Theme.textLarge
-        font.weight: Font.Medium
+        spacing: 5
+        Text {
+          visible: sheet.kicker.length > 0
+          text: sheet.kicker.toUpperCase()
+          color: sheet.tone
+          font.family: Theme.fontMono
+          font.pixelSize: 9
+          font.bold: true
+          font.letterSpacing: 3
+        }
+        Text {
+          width: parent.width
+          text: sheet.title
+          elide: Text.ElideMiddle
+          color: Theme.cFg
+          font.family: Theme.fontHuman
+          font.pixelSize: 17
+          font.weight: Font.DemiBold
+        }
       }
       IconButton {
         id: close
         anchors.right: parent.right
-        anchors.rightMargin: 18
+        anchors.rightMargin: 26
         anchors.verticalCenter: parent.verticalCenter
         implicitWidth: 30
         implicitHeight: 30
-        color: Theme.control
         icon: "x"
-        iconSize: 15
+        iconSize: 14
+        hint: "Close (Escape)"
         onClicked: sheet.close()
       }
     }
 
-    CrossRule {
-      x: 22
-      width: parent.width - 44
+    Rectangle {
+      x: 1
+      width: parent.width - 2
+      height: 1
+      color: Theme.cDead
     }
 
-    Column {
-      id: body
+    // The content scrolls when the window is too short to show it all.
+    Flickable {
+      id: bodyView
       x: 28
       width: parent.width - 56
-      topPadding: 18
-      bottomPadding: 22
-      spacing: 12
+      height: Math.min(body.implicitHeight, Math.max(120, sheet.room - 77 - (sheet.showFooter ? 66 : 0)))
+      contentHeight: body.implicitHeight
+      clip: true
+      interactive: contentHeight > height
+      boundsBehavior: Flickable.StopAtBounds
+      ScrollBar.vertical: ScrollBar { policy: bodyView.interactive ? ScrollBar.AsNeeded : ScrollBar.AlwaysOff }
+      Column {
+        id: body
+        width: bodyView.width
+        topPadding: 20
+        bottomPadding: 24
+        spacing: 12
+      }
     }
 
     Item {
       visible: sheet.showFooter
       width: parent.width
-      height: sheet.showFooter ? 64 : 0
-      // Footer with the sheet's bottom corners and a square top.
+      height: sheet.showFooter ? 66 : 0
       Rectangle {
         anchors.fill: parent
         anchors.margins: 1
-        radius: Theme.radius
-        color: Theme.surface
+        color: Theme.cBar
+        Rectangle { width: parent.width; height: 1; color: Theme.cDead }
       }
-      Rectangle {
-        anchors.left: parent.left
-        anchors.right: parent.right
-        anchors.top: parent.top
-        anchors.margins: 1
-        height: Theme.radius
-        color: Theme.surface
+      Row {
+        x: 28
+        anchors.verticalCenter: parent.verticalCenter
+        spacing: 8
+        Rectangle {
+          anchors.verticalCenter: parent.verticalCenter
+          width: escKey.implicitWidth + 12
+          height: 20
+          color: "transparent"
+          border.width: 1
+          border.color: Theme.cLine
+          Kbd { id: escKey; anchors.centerIn: parent; text: "ESC"; font.pixelSize: 8 }
+        }
+        Kbd { anchors.verticalCenter: parent.verticalCenter; text: "CLOSE"; font.pixelSize: 8 }
       }
       Row {
         id: footRow
         anchors.right: parent.right
-        anchors.rightMargin: 22
+        anchors.rightMargin: 26
         anchors.verticalCenter: parent.verticalCenter
         spacing: 8
       }

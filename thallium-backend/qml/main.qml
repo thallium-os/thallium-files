@@ -1867,6 +1867,8 @@ ApplicationWindow {
     id: emptyConfirm
     width: 440
     title: "Empty the Trash?"
+    kicker: "Trash"
+    danger: true
     icon: "trash-2"
     onClosed: root.release()
 
@@ -1883,6 +1885,7 @@ ApplicationWindow {
       TextButton { text: "Cancel"; onClicked: emptyConfirm.close() },
       TextButton {
         primary: true
+        danger: true
         text: "Empty Trash"
         onClicked: {
           root.bridge.emptyTrash()
@@ -1915,6 +1918,7 @@ ApplicationWindow {
     id: propertiesSheet
     width: 480
     title: propertiesSheet.text("name")
+    kicker: "Properties"
     icon: propertiesSheet.number("directory") === 1 ? "folder" : "file"
     onClosed: root.release()
     function text(field) {
@@ -1946,44 +1950,81 @@ ApplicationWindow {
         ["Created", root.modifiedText(propertiesSheet.number("created"))],
         ["Owner", propertiesSheet.text("owner") + " : " + propertiesSheet.text("group")]
       ].filter(function (pair) { return pair[1].length > 0 })
-      delegate: Row {
+      // A spaced mono label and its value, ruled off from the next.
+      delegate: Item {
         id: propRow
         required property var modelData
-        spacing: 14
+        width: parent.width
+        height: Math.max(27, propValue.implicitHeight + 10)
         Text {
-          width: 90
-          text: propRow.modelData[0]
-          color: Theme.inkDim
-          font.family: Theme.family
-          font.pixelSize: 12
+          width: 96
+          anchors.verticalCenter: parent.verticalCenter
+          text: propRow.modelData[0].toUpperCase()
+          color: Theme.cMuted
+          font.family: Theme.fontMono
+          font.pixelSize: 9
+          font.letterSpacing: 2
         }
         Text {
-          width: 310
+          id: propValue
+          x: 110
+          width: parent.width - 110
+          anchors.verticalCenter: parent.verticalCenter
           text: propRow.modelData[1]
           wrapMode: Text.WrapAnywhere
-          color: Theme.ink
-          font.family: Theme.family
-          font.pixelSize: 12
+          color: Theme.cFg
+          font.family: Theme.fontHuman
+          font.pixelSize: 13
         }
+        Rectangle { anchors.bottom: parent.bottom; width: parent.width; height: 1; color: Theme.cDead }
       }
     }
 
-    CrossRule { width: parent.width }
+    Item { width: 1; height: 4 }
 
-    Row {
-      spacing: 14
+    // Who may do what, as the mode string and its octal figure.
+    Item {
+      width: parent.width
+      height: 26
+      Rectangle { width: 2; height: 14; color: Theme.cGreen; anchors.verticalCenter: parent.verticalCenter }
       Text {
-        width: 90
-        text: "Access"
-        color: Theme.inkDim
-        font.family: Theme.family
-        font.pixelSize: 12
+        x: 12
+        anchors.verticalCenter: parent.verticalCenter
+        text: "ACCESS"
+        color: Theme.cFg
+        font.family: Theme.fontMono
+        font.pixelSize: 10
+        font.bold: true
+        font.letterSpacing: 3
       }
-      Text {
-        text: propertiesSheet.text("mode")
-        color: Theme.ink
-        font.family: Theme.family
-        font.pixelSize: 12
+      Row {
+        anchors.right: parent.right
+        anchors.verticalCenter: parent.verticalCenter
+        spacing: 10
+        Text {
+          anchors.verticalCenter: parent.verticalCenter
+          text: propertiesSheet.text("mode")
+          color: Theme.cGreen
+          font.family: Theme.fontMono
+          font.pixelSize: 12
+          font.letterSpacing: 1.5
+        }
+        Rectangle {
+          anchors.verticalCenter: parent.verticalCenter
+          width: octal.implicitWidth + 12
+          height: 20
+          color: "transparent"
+          border.width: 1
+          border.color: Theme.cLine
+          Text {
+            id: octal
+            anchors.centerIn: parent
+            text: (propertiesSheet.mode & 511).toString(8).padStart(3, "0")
+            color: Theme.cMuted
+            font.family: Theme.fontMono
+            font.pixelSize: 10
+          }
+        }
       }
     }
 
@@ -1998,11 +2039,12 @@ ApplicationWindow {
         model: ["", "Read", "Write", propertiesSheet.number("directory") === 1 ? "Enter" : "Run"]
         delegate: Text {
           required property var modelData
-          width: modelData.length === 0 ? 94 : 70
-          text: modelData
-          color: Theme.inkDim
-          font.family: Theme.family
-          font.pixelSize: 11
+          width: modelData.length === 0 ? 110 : 70
+          text: modelData.toUpperCase()
+          color: Theme.cMuted
+          font.family: Theme.fontMono
+          font.pixelSize: 9
+          font.letterSpacing: 2
         }
       }
       Repeater {
@@ -2016,16 +2058,16 @@ ApplicationWindow {
           delegate: Item {
             id: permCell
             required property int index
-            width: index === 0 ? 94 : 70
-            height: 24
+            width: index === 0 ? 110 : 70
+            height: 26
             readonly property int bit: index === 0 ? 0 : (4 >> (index - 1)) << permRow.shift
             Text {
               visible: permCell.index === 0
               anchors.verticalCenter: parent.verticalCenter
               text: permRow.who
-              color: Theme.ink
-              font.family: Theme.family
-              font.pixelSize: 12
+              color: Theme.cFg
+              font.family: Theme.fontHuman
+              font.pixelSize: 13
             }
             Check {
               visible: permCell.index > 0
@@ -2119,6 +2161,7 @@ ApplicationWindow {
     id: bulkSheet
     width: 600
     title: "Rename " + root.selectedCount + " items"
+    kicker: "Bulk rename"
     icon: "pencil"
     onOpened: bulkFirst.forceActiveFocus()
     onClosed: root.release()
@@ -2163,10 +2206,11 @@ ApplicationWindow {
       Rectangle {
         width: bulkSheet.mode.second.length > 0 ? 268 : (bulkSheet.modeKey === "number" ? 420 : 544)
         height: 40
-        radius: Theme.radiusSmall
-        color: Theme.surface
+        radius: 0
+        color: Theme.cBase
         border.width: 1
-        border.color: bulkFirst.activeFocus ? Theme.outline : Theme.outlineSoft
+        border.color: bulkFirst.activeFocus ? Theme.cGreen : Theme.cLine
+        Rectangle { visible: bulkFirst.activeFocus; width: 2; height: parent.height; color: Theme.cGreen }
         TextInput {
           id: bulkFirst
           anchors.fill: parent
@@ -2175,7 +2219,7 @@ ApplicationWindow {
           verticalAlignment: TextInput.AlignVCenter
           clip: true
           color: Theme.ink
-          selectionColor: Theme.controlHigh
+          selectionColor: Theme.wash(Theme.cGreen, 0.35)
           font.family: Theme.family
           font.pixelSize: Theme.text
           onTextChanged: bulkSheet.update()
@@ -2193,10 +2237,11 @@ ApplicationWindow {
         visible: bulkSheet.mode.second.length > 0
         width: 268
         height: 40
-        radius: Theme.radiusSmall
-        color: Theme.surface
+        radius: 0
+        color: Theme.cBase
         border.width: 1
-        border.color: bulkSecond.activeFocus ? Theme.outline : Theme.outlineSoft
+        border.color: bulkSecond.activeFocus ? Theme.cGreen : Theme.cLine
+        Rectangle { visible: bulkSecond.activeFocus; width: 2; height: parent.height; color: Theme.cGreen }
         TextInput {
           id: bulkSecond
           anchors.fill: parent
@@ -2205,7 +2250,7 @@ ApplicationWindow {
           verticalAlignment: TextInput.AlignVCenter
           clip: true
           color: Theme.ink
-          selectionColor: Theme.controlHigh
+          selectionColor: Theme.wash(Theme.cGreen, 0.35)
           font.family: Theme.family
           font.pixelSize: Theme.text
           onTextChanged: bulkSheet.update()
@@ -2329,6 +2374,7 @@ ApplicationWindow {
     id: appPicker
     width: 460
     title: "Open with"
+    kicker: "Applications"
     icon: "external-link"
     onOpened: appFilter.forceActiveFocus()
     onClosed: root.release()
@@ -2349,10 +2395,11 @@ ApplicationWindow {
     Rectangle {
       width: parent.width
       height: 40
-      radius: Theme.radiusSmall
-      color: Theme.surface
+      radius: 0
+      color: Theme.cBase
       border.width: 1
-      border.color: appFilter.activeFocus ? Theme.outline : Theme.outlineSoft
+      border.color: appFilter.activeFocus ? Theme.cGreen : Theme.cLine
+      Rectangle { visible: appFilter.activeFocus; width: 2; height: parent.height; color: Theme.cGreen }
       TextInput {
         id: appFilter
         anchors.fill: parent
@@ -2361,7 +2408,7 @@ ApplicationWindow {
         verticalAlignment: TextInput.AlignVCenter
         clip: true
         color: Theme.ink
-        selectionColor: Theme.controlHigh
+        selectionColor: Theme.wash(Theme.cGreen, 0.35)
         selectedTextColor: Theme.ink
         font.family: Theme.family
         font.pixelSize: Theme.text
@@ -2513,6 +2560,9 @@ ApplicationWindow {
     property int row: -1
     property string template: ""
     width: 440
+    kicker: namePrompt.mode === "rename" ? "Rename"
+      : namePrompt.mode === "bookmark" ? "Bookmark"
+      : namePrompt.mode === "compress" ? "Archive" : "Create"
     title: namePrompt.mode === "rename" ? "Rename"
       : namePrompt.mode === "bookmark" ? "Bookmark name"
       : namePrompt.mode === "compress" ? "Compress"
@@ -2551,10 +2601,11 @@ ApplicationWindow {
     Rectangle {
       width: parent.width
       height: 40
-      radius: Theme.radiusSmall
-      color: Theme.surface
+      radius: 0
+      color: Theme.cBase
       border.width: 1
-      border.color: promptField.activeFocus ? Theme.outline : Theme.outlineSoft
+      border.color: promptField.activeFocus ? Theme.cGreen : Theme.cLine
+      Rectangle { visible: promptField.activeFocus; width: 2; height: parent.height; color: Theme.cGreen }
       TextInput {
         id: promptField
         anchors.fill: parent
@@ -2563,7 +2614,7 @@ ApplicationWindow {
         verticalAlignment: TextInput.AlignVCenter
         clip: true
         color: Theme.ink
-        selectionColor: Theme.controlHigh
+        selectionColor: Theme.wash(Theme.cGreen, 0.35)
         selectedTextColor: Theme.ink
         font.family: Theme.family
         font.pixelSize: Theme.text
@@ -2846,6 +2897,8 @@ ApplicationWindow {
     id: deleteConfirm
     width: 440
     title: "Delete permanently?"
+    kicker: "Delete"
+    danger: true
     icon: "trash-2"
     onOpened: deleteYes.forceActiveFocus()
     onClosed: root.release()
@@ -2876,6 +2929,7 @@ ApplicationWindow {
       TextButton {
         id: deleteYes
         primary: true
+        danger: true
         text: "Delete"
         onClicked: {
           root.bridge.deleteSelected()
