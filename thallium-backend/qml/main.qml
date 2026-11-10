@@ -7328,7 +7328,13 @@ ApplicationWindow {
             HudHeader {
               width: parent.width
               title: "This folder"
-              sub: "composition"
+              // The size on disk, so it still shows with the card folded.
+              sub: {
+                void root.revision
+                if (!root.bridge.currentPath.startsWith("/"))
+                  return "composition"
+                return root.bridge.readableSize(root.bridge.folderBytes()) + (root.bridge.folderMeasuring() ? " ··" : "")
+              }
               foldable: true
               folded: root.folderFolded
               onFoldToggled: root.folderFolded = !root.folderFolded
@@ -7338,6 +7344,13 @@ ApplicationWindow {
               width: parent.width
               kinds: root.composition
               focusTag: inspector.single ? root.bridge.bucketOf(inspector.entryTag) : ""
+              format: function (bytes) { return root.bridge.readableSize(bytes) }
+              // Re-read on every revision: the count grows while it walks.
+              // A remote folder is not walked, so it shows no size.
+              bytes: { void root.revision; return root.bridge.currentPath.startsWith("/") ? root.bridge.folderBytes() : -1 }
+              files: { void root.revision; return root.bridge.folderFiles() }
+              share: { void root.revision; return root.bridge.folderShare() }
+              measuring: { void root.revision; return root.bridge.folderMeasuring() }
             }
           }
 

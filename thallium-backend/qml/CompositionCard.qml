@@ -6,11 +6,18 @@ import QtQuick
 // three.
 //
 // `kinds` holds one { tag, label, short, sym, count, color } per type.
+// Under them, the folder's size on disk with everything inside it, counted
+// by the bridge as it walks; `measuring` is true until the walk stops.
 Item {
   id: card
   property var kinds: []
   property string focusTag: ""
   property string mode: "orbit"
+  property real bytes: -1
+  property real files: 0
+  property real share: 0
+  property bool measuring: false
+  property var format: function (bytes) { return String(bytes) }
 
   readonly property int total: {
     let sum = 0
@@ -23,7 +30,7 @@ Item {
   function pad2(n) { return n < 10 ? "0" + n : String(n) }
   function on(kind) { return card.focusTag === "" || kind.tag === card.focusTag }
 
-  implicitHeight: tabs.height + body.height + 2
+  implicitHeight: tabs.height + body.height + (card.bytes >= 0 ? sizeStrip.height : 0) + 2
 
   ChamferPanel { anchors.fill: parent }
 
@@ -362,6 +369,63 @@ Item {
               width: parent.width * card.shareOf(modelData)
               height: 2
               color: modelData.color
+            }
+          }
+        }
+      }
+    }
+  }
+  // ---- Size on disk ----
+  Rectangle {
+    id: sizeStrip
+    visible: card.bytes >= 0
+    anchors.top: body.bottom
+    x: 1
+    width: parent.width - 2
+    height: 58
+    color: Qt.rgba(Theme.cBase.r, Theme.cBase.g, Theme.cBase.b, 0.35)
+    Rectangle { width: parent.width; height: 1; color: Theme.cDead }
+
+    Row {
+      anchors.fill: parent
+      anchors.leftMargin: 15
+      anchors.rightMargin: 15
+      anchors.topMargin: 12
+      spacing: 10
+      Repeater {
+        model: [
+          { label: card.measuring ? "■ SIZE ··" : "■ SIZE", value: card.format(card.bytes), lit: true },
+          { label: "FILES", value: Math.round(card.files).toLocaleString(Qt.locale(), "f", 0), lit: false },
+          { label: "OF DISK", value: (card.share * 100).toFixed(card.share < 0.1 ? 2 : 1) + "%", lit: false }
+        ]
+        delegate: Row {
+          required property var modelData
+          required property int index
+          spacing: 10
+          Rectangle {
+            visible: index > 0
+            width: 1
+            height: 32
+            color: Theme.cDead
+          }
+          Column {
+            width: (sizeStrip.width - 30 - 20 - 22) / 3
+            spacing: 4
+            Text {
+              text: modelData.label
+              color: modelData.lit ? Theme.cGreen : Theme.cMuted
+              font.family: Theme.fontMono
+              font.pixelSize: 8
+              font.letterSpacing: 2
+            }
+            Text {
+              width: parent.width
+              elide: Text.ElideRight
+              text: modelData.value
+              color: Theme.cFg
+              font.family: Theme.fontBrand
+              font.pixelSize: 13
+              font.weight: Font.DemiBold
             }
           }
         }
