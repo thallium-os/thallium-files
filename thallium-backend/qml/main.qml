@@ -1177,7 +1177,6 @@ ApplicationWindow {
       root.bridge.offerActions()
       root.offerTick++
     }
-    onClosed: trashLine.disarm()
     readonly property bool folder: {
       void root.revision
       return entryMenu.row >= 0 && root.bridge.entryIsDirectory(entryMenu.row)
@@ -1323,86 +1322,13 @@ ApplicationWindow {
       }
     }
     MenuRule {}
-    // Move to trash arms on the first click and acts on a second within
-    // three seconds, as the Store's destructive buttons do. It is not a
-    // MenuItem, so the first click leaves the menu open.
-    Item {
-      id: trashLine
-      property bool armed: false
-      property int remaining: 3
-      implicitWidth: 300
-      implicitHeight: 36
-      width: parent ? parent.width : implicitWidth
-      function disarm() {
-        trashLine.armed = false
-        trashCountdown.stop()
-      }
-      Timer {
-        id: trashCountdown
-        interval: 1000
-        repeat: true
-        onTriggered: {
-          trashLine.remaining -= 1
-          if (trashLine.remaining <= 0)
-            trashLine.disarm()
-        }
-      }
-      Rectangle {
-        anchors.fill: parent
-        color: trashLine.armed ? Theme.cRed
-          : trashMouse.containsMouse ? Qt.rgba(Theme.cRed.r, Theme.cRed.g, Theme.cRed.b, 0.12) : "transparent"
-        Rectangle {
-          width: 2
-          height: parent.height
-          color: Theme.cRed
-          visible: trashMouse.containsMouse && !trashLine.armed
-        }
-      }
-      Icon {
-        x: 18
-        anchors.verticalCenter: parent.verticalCenter
-        name: "trash-2"
-        size: 14
-        tint: trashLine.armed ? Theme.cBase : Theme.cRed
-      }
-      Text {
-        x: 44
-        anchors.verticalCenter: parent.verticalCenter
-        text: trashLine.armed ? "Click again to trash"
-          : entryMenu.held > 1 ? "Move " + entryMenu.held + " to trash" : "Move to trash"
-        color: trashLine.armed ? Theme.cBase : Theme.cRed
-        font.family: Theme.fontHuman
-        font.pixelSize: 13
-        font.weight: trashLine.armed ? Font.Bold : Font.Medium
-      }
-      Text {
-        anchors.right: parent.right
-        anchors.rightMargin: 18
-        anchors.verticalCenter: parent.verticalCenter
-        text: trashLine.armed ? trashLine.remaining + "S" : "DEL"
-        color: trashLine.armed ? Theme.cBase : Theme.cRed
-        font.family: Theme.fontMono
-        font.pixelSize: 9
-        font.letterSpacing: 2
-        font.bold: trashLine.armed
-      }
-      MouseArea {
-        id: trashMouse
-        anchors.fill: parent
-        hoverEnabled: true
-        cursorShape: Qt.PointingHandCursor
-        onClicked: {
-          if (!trashLine.armed) {
-            trashLine.armed = true
-            trashLine.remaining = 3
-            trashCountdown.restart()
-            return
-          }
-          trashLine.disarm()
-          entryMenu.close()
-          root.bridge.trashSelected()
-        }
-      }
+    // Asks first, in the red alert dialog.
+    MenuLine {
+      text: entryMenu.held > 1 ? "Move " + entryMenu.held + " to trash" : "Move to trash"
+      iconName: "trash-2"
+      shortcut: "DEL"
+      danger: true
+      onTriggered: root.confirmTrash()
     }
     MenuLine {
       text: entryMenu.held > 1 ? "Delete " + entryMenu.held + " permanently" : "Delete permanently"
@@ -2867,7 +2793,7 @@ ApplicationWindow {
       root.release()
     }
   }
-  Shortcut { sequences: ["Delete"]; enabled: !root.typing && root.selectedCount > 0; onActivated: root.bridge.trashSelected() }
+  Shortcut { sequences: ["Delete"]; enabled: !root.typing && root.selectedCount > 0; onActivated: root.confirmTrash() }
   Shortcut { sequences: ["Shift+Delete"]; enabled: !root.typing && root.selectedCount > 0; onActivated: deleteConfirm.open() }
   Shortcut { sequences: ["Ctrl+L", "F6"]; enabled: !root.typing; onActivated: root.editPath() }
   Shortcut { sequences: [StandardKey.Find, "Ctrl+K"]; enabled: !root.typing; onActivated: root.openSearch() }
@@ -2893,6 +2819,131 @@ ApplicationWindow {
   Shortcut { sequences: ["Ctrl+2"]; onActivated: root.view = "grid" }
 
   // Permanent deletion cannot be undone, so it always asks.
+  // ---- Move to trash, asked first ----
+  function confirmTrash() {
+    if (root.selectedCount > 0)
+      trashConfirm.open()
+  }
+
+  Sheet {
+    id: trashConfirm
+    width: 460
+    title: root.selectedCount === 1 ? "Move to Trash?" : "Move " + root.selectedCount + " items to Trash?"
+    kicker: "Alert"
+    danger: true
+    icon: "trash-2"
+    // The held rows, read when the dialog opens.
+    property var held: []
+    onAboutToShow: {
+      const picked = []
+      for (let i = 0; i < root.rows.length; ++i)
+        if (root.bridge.entrySelected(root.rows[i]))
+          picked.push(root.rows[i])
+      trashConfirm.held = picked
+    }
+    onOpened: trashYes.forceActiveFocus()
+    onClosed: root.release()
+
+    // The alert strip: what is about to go, and that it can come back.
+    Rectangle {
+      width: parent.width
+      height: alertText.implicitHeight + 24
+      color: Qt.rgba(Theme.cRed.r, Theme.cRed.g, Theme.cRed.b, 0.08)
+      border.width: 1
+      border.color: Qt.rgba(Theme.cRed.r, Theme.cRed.g, Theme.cRed.b, 0.4)
+      Rectangle { width: 3; height: parent.height; color: Theme.cRed }
+      Column {
+        id: alertText
+        x: 16
+        width: parent.width - 30
+        anchors.verticalCenter: parent.verticalCenter
+        spacing: 5
+        Text {
+          text: { void root.revision; return root.bridge.heldLine().toUpperCase() }
+          color: Theme.cRed
+          font.family: Theme.fontMono
+          font.pixelSize: 10
+          font.bold: true
+          font.letterSpacing: 2
+        }
+        Text {
+          width: parent.width
+          wrapMode: Text.Wrap
+          text: "They can be restored from the Trash until it is emptied."
+          color: Theme.cFg
+          font.family: Theme.fontHuman
+          font.pixelSize: 13
+        }
+      }
+    }
+
+    // The first few held names with their type tags.
+    Column {
+      width: parent.width
+      spacing: 0
+      Repeater {
+        model: trashConfirm.held.slice(0, 5)
+        delegate: Item {
+          id: heldRow
+          required property var modelData
+          readonly property string name: root.bridge.entryName(heldRow.modelData)
+          readonly property string tag: root.bridge.typeTag(heldRow.name, root.bridge.entryIsDirectory(heldRow.modelData))
+          width: parent.width
+          height: 30
+          Text {
+            width: 44
+            anchors.verticalCenter: parent.verticalCenter
+            text: heldRow.tag
+            color: Theme.typeColor(heldRow.tag)
+            font.family: Theme.fontMono
+            font.pixelSize: 9
+            font.bold: true
+            font.letterSpacing: 2
+          }
+          Text {
+            x: 50
+            width: parent.width - 50
+            anchors.verticalCenter: parent.verticalCenter
+            text: heldRow.name
+            elide: Text.ElideMiddle
+            color: Theme.cFg
+            font.family: Theme.fontHuman
+            font.pixelSize: 13
+          }
+          Rectangle { anchors.bottom: parent.bottom; width: parent.width; height: 1; color: Theme.cDead }
+        }
+      }
+      Text {
+        visible: trashConfirm.held.length > 5
+        topPadding: 8
+        text: "+ " + (trashConfirm.held.length - 5) + " MORE"
+        color: Theme.cMuted
+        font.family: Theme.fontMono
+        font.pixelSize: 9
+        font.letterSpacing: 2
+      }
+    }
+
+    buttons: [
+      TextButton {
+        text: "Cancel"
+        onClicked: trashConfirm.close()
+        Keys.onEscapePressed: trashConfirm.close()
+      },
+      TextButton {
+        id: trashYes
+        primary: true
+        danger: true
+        text: "Move to Trash"
+        onClicked: {
+          root.bridge.trashSelected()
+          trashConfirm.close()
+        }
+        Keys.onEscapePressed: trashConfirm.close()
+      }
+    ]
+  }
+
   Sheet {
     id: deleteConfirm
     width: 440
@@ -5081,7 +5132,7 @@ ApplicationWindow {
             Item { width: 4; height: 1 }
             Rectangle { width: 1; height: 30; color: Theme.cDead; anchors.verticalCenter: parent.verticalCenter }
             Item { width: 4; height: 1 }
-            DockAction { compact: selectionDock.compact; icon: "trash-2"; label: "Trash"; hint: "Move to Trash (Delete)"; danger: true; onClicked: root.bridge.trashSelected() }
+            DockAction { compact: selectionDock.compact; icon: "trash-2"; label: "Trash"; hint: "Move to Trash (Delete)"; danger: true; onClicked: root.confirmTrash() }
             Item { width: 4; height: 1 }
             Rectangle { width: 1; height: 30; color: Theme.cDead; anchors.verticalCenter: parent.verticalCenter }
             Item { width: 2; height: 1 }
@@ -7446,38 +7497,26 @@ ApplicationWindow {
             }
           }
 
-          // ---- Move to trash: armed, then a second click within 3s ----
+          // ---- Move to trash, asked first in the alert dialog ----
           Item {
             id: trashLink
             visible: inspector.single && !root.trashOpen && root.asideMode === "files"
             width: parent.width
             height: visible ? 40 : 0
-            property bool armed: false
-            Timer { id: trashDisarm; interval: 3000; onTriggered: trashLink.armed = false }
             Rectangle { width: parent.width; height: 1; color: Theme.cDead }
             Text {
               anchors.left: parent.left
               anchors.bottom: parent.bottom
-              text: trashLink.armed ? "CLICK AGAIN TO TRASH" : "MOVE TO TRASH"
+              text: "MOVE TO TRASH"
               color: Theme.cRed
               font.family: Theme.fontMono
               font.pixelSize: 11
               font.letterSpacing: 3
-              font.bold: trashLink.armed
               MouseArea {
                 anchors.fill: parent
                 anchors.margins: -6
                 cursorShape: Qt.PointingHandCursor
-                onClicked: {
-                  if (!trashLink.armed) {
-                    trashLink.armed = true
-                    trashDisarm.restart()
-                    return
-                  }
-                  trashLink.armed = false
-                  trashDisarm.stop()
-                  root.bridge.trashSelected()
-                }
+                onClicked: root.confirmTrash()
               }
             }
           }

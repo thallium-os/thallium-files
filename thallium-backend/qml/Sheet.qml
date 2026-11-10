@@ -28,7 +28,8 @@ Popup {
   focus: true
   padding: 0
 
-  Overlay.modal: Rectangle { color: "#B0000000" }
+  // A danger dialog tints the dimmed window red, as an alert.
+  Overlay.modal: Rectangle { color: sheet.danger ? Qt.rgba(0.16, 0, 0, 0.72) : "#B0000000" }
 
   enter: Transition {
     NumberAnimation { property: "opacity"; from: 0; to: 1; duration: Theme.tFast; easing.type: Easing.OutCubic }
@@ -42,7 +43,7 @@ Popup {
       id: frame
       anchors.fill: parent
       fill: Theme.cBase
-      stroke: Theme.cLine
+      stroke: sheet.danger ? Qt.rgba(Theme.cRed.r, Theme.cRed.g, Theme.cRed.b, 0.55) : Theme.cLine
       cut: 18
       accent: sheet.tone
     }
