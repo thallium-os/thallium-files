@@ -154,6 +154,11 @@ pub mod ffi {
 		) -> QString;
 		/// How many of those rows fall in each composition group, as
 		/// "dirs,code,docs,other".
+		/// What the held entries add up to, as one line for the held bar.
+		#[qinvokable]
+		#[rust_name = "held_line"]
+		fn heldLine(&self) -> QString;
+
 		#[qinvokable]
 		#[rust_name = "composition_counts"]
 		fn compositionCounts(&self, needle: &QString, hidden: bool) -> QString;
@@ -1669,6 +1674,19 @@ impl ffi::BackendBridge {
 	) -> QString {
 		let (rows, _) = self.ordered(needle, hidden, &String::from(key), ascending);
 		rows.iter().map(ToString::to_string).collect::<Vec<_>>().join(",").into()
+	}
+
+	pub fn held_line(&self) -> QString {
+		let snapshot = &self.rust().snapshot;
+		let held = present::Held::of(
+			snapshot
+				.directory
+				.entries
+				.iter()
+				.filter(|entry| snapshot.selection.contains(&entry.id))
+				.map(|entry| (entry.is_directory(), entry.size)),
+		);
+		held.line().as_str().into()
 	}
 
 	pub fn composition_counts(&self, needle: &QString, hidden: bool) -> QString {

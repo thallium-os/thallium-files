@@ -4951,49 +4951,87 @@ ApplicationWindow {
 
         // What can be done with the held entries, floating over the
         // foot of the pane while anything is held.
-        Rectangle {
+        Item {
           id: selectionDock
           z: 20
           anchors.horizontalCenter: parent.horizontalCenter
           anchors.bottom: parent.bottom
           anchors.bottomMargin: 18
           visible: root.selectedCount > 0 && !root.trashOpen && !root.recentOpen && !root.homeOpen && !root.deepSearch
-          width: dockRow.implicitWidth + 20
-          height: 50
-          radius: 0
-          color: Theme.cPanel
-          border.width: 1
-          border.color: Theme.cLine
-          Rectangle { width: 2; height: parent.height; color: Theme.cGreen }
+          // Labels fold away when the pane cannot fit them.
+          readonly property bool compact: parent.width < 640
+          width: dockRow.implicitWidth + 16
+          height: 58
+
+          ChamferPanel { anchors.fill: parent; cut: 10 }
+          CornerBrackets {
+            anchors.fill: parent
+            anchors.margins: 5
+            size: 7
+            weight: 1
+            bottomRight: false
+          }
 
           Row {
             id: dockRow
             anchors.centerIn: parent
-            spacing: 4
+            spacing: 2
 
-            Text {
+            // How much is held, and what it adds up to.
+            Column {
               anchors.verticalCenter: parent.verticalCenter
               leftPadding: 10
-              rightPadding: 12
-              textFormat: Text.StyledText
-              text: "<font color='" + Theme.cGreen + "'>" + root.pad2(root.selectedCount) + "</font>  HELD"
-              color: Theme.cFg
-              font.family: Theme.fontMono
-              font.pixelSize: 11
-              font.bold: true
-              font.letterSpacing: 3
+              rightPadding: 14
+              spacing: 3
+              Row {
+                spacing: 7
+                Text {
+                  id: heldCount
+                  text: root.pad2(root.selectedCount)
+                  color: Theme.cGreen
+                  font.family: Theme.fontBrand
+                  font.pixelSize: 20
+                  font.weight: Font.ExtraBold
+                }
+                Text {
+                  anchors.baseline: heldCount.baseline
+                  text: "HELD"
+                  color: Theme.cFg
+                  font.family: Theme.fontMono
+                  font.pixelSize: 10
+                  font.bold: true
+                  font.letterSpacing: 3
+                }
+              }
+              Text {
+                visible: !selectionDock.compact
+                text: { void root.revision; return root.bridge.heldLine().toUpperCase() }
+                color: Theme.cMuted
+                font.family: Theme.fontMono
+                font.pixelSize: 8
+                font.letterSpacing: 1.5
+              }
             }
-            IconButton { icon: "scissors"; hint: "Cut (Ctrl+X)"; onClicked: root.bridge.offerSelected(true) }
-            IconButton { icon: "copy"; hint: "Copy (Ctrl+C)"; onClicked: root.bridge.offerSelected(false) }
-            IconButton {
+            Rectangle { width: 1; height: 30; color: Theme.cDead; anchors.verticalCenter: parent.verticalCenter }
+            Item { width: 4; height: 1 }
+            DockAction { compact: selectionDock.compact; icon: "scissors"; label: "Cut"; hint: "Cut (Ctrl+X)"; onClicked: root.bridge.offerSelected(true) }
+            DockAction { compact: selectionDock.compact; icon: "copy"; label: "Copy"; hint: "Copy (Ctrl+C)"; onClicked: root.bridge.offerSelected(false) }
+            DockAction {
+              compact: selectionDock.compact
               icon: "pencil"
+              label: "Rename"
               hint: "Rename (F2)"
               onClicked: root.selectedCount > 1 ? root.beginBulkRename() : root.beginRename(root.firstSelectedRow())
             }
-            IconButton { icon: "info"; hint: "Properties (Alt+Enter)"; enabled: root.selectedCount === 1; onClicked: root.showProperties(root.firstSelectedRow()) }
-            IconButton { icon: "trash-2"; hint: "Move to Trash (Delete)"; onClicked: root.bridge.trashSelected() }
-            Rectangle { width: 1; height: 22; color: Theme.cDead; anchors.verticalCenter: parent.verticalCenter }
-            IconButton { icon: "x"; hint: "Let go (Escape)"; onClicked: root.bridge.clearSelection() }
+            DockAction { compact: selectionDock.compact; icon: "info"; label: "Info"; hint: "Properties (Alt+Enter)"; enabled: root.selectedCount === 1; onClicked: root.showProperties(root.firstSelectedRow()) }
+            Item { width: 4; height: 1 }
+            Rectangle { width: 1; height: 30; color: Theme.cDead; anchors.verticalCenter: parent.verticalCenter }
+            Item { width: 4; height: 1 }
+            DockAction { compact: selectionDock.compact; icon: "trash-2"; label: "Trash"; hint: "Move to Trash (Delete)"; danger: true; onClicked: root.bridge.trashSelected() }
+            Item { width: 4; height: 1 }
+            Rectangle { width: 1; height: 30; color: Theme.cDead; anchors.verticalCenter: parent.verticalCenter }
+            Item { width: 2; height: 1 }
+            DockAction { compact: true; icon: "x"; hint: "Let go (Escape)"; onClicked: root.bridge.clearSelection() }
           }
         }
 
