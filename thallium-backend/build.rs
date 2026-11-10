@@ -39,6 +39,7 @@ fn main() {
 				"qml/CompositionCard.qml",
 				"qml/TransfersCard.qml",
 				"qml/DockAction.qml",
+				"qml/HudChoice.qml",
 			]),
 	)
 	.qrc_resources(resources)

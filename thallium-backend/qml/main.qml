@@ -152,6 +152,9 @@ ApplicationWindow {
   readonly property int rowHeight: root.view === "dense" ? Theme.rowHeightDense : 44
 
   property string view: "list"
+  // Grid cards come in two sizes; compact fits more of a big folder.
+  property bool gridCompact: root.bridge.uiValue("grid.compact", "false") === "true"
+  onGridCompactChanged: root.bridge.setUiValue("grid.compact", root.gridCompact ? "true" : "false")
   property bool searchShown: false
   readonly property bool bookmarked: {
     void root.revision
@@ -169,7 +172,8 @@ ApplicationWindow {
   property bool showHidden: false
   // The preview switch remembers one choice for wide windows (open by
   // default) and one for narrow ones (closed by default).
-  property bool previewWide: true
+  property bool previewWide: root.bridge.uiValue("aside.open", "true") === "true"
+  onPreviewWideChanged: root.bridge.setUiValue("aside.open", root.previewWide ? "true" : "false")
   property bool previewNarrow: false
   readonly property bool previewWanted: root.roomForPreview ? root.previewWide : root.previewNarrow
   readonly property bool previewOpen: root.previewWanted && !root.settingsOpen
@@ -209,6 +213,41 @@ ApplicationWindow {
     return text.length > 0 ? text.split(",").map(Number) : []
   }
 
+
+  // The grid in lines: a heading over the folders and one over the files,
+  // each followed by its rows of cards. Folders always sort first, so each
+  // kind is one run. `place` maps a display index to its line and column,
+  // and `tops` gives each line's offset, for the band and the keys.
+  readonly property int gridColumns: Math.max(2, Math.floor(gridBrowser.width / (root.gridCompact ? 150 : 200)))
+  readonly property int gridCellHeight: root.gridCompact ? 124 : 170
+  readonly property int gridHeadHeight: 44
+  readonly property var gridLayout: {
+    const rows = root.rows
+    const columns = root.gridColumns
+    let folders = 0
+    while (folders < rows.length && root.bridge.entryIsDirectory(rows[folders]))
+      folders++
+    const lines = [], place = [], tops = []
+    let y = 0
+    function run(from, to, title) {
+      if (to <= from)
+        return
+      lines.push({ head: title, count: to - from, cards: [], first: from })
+      tops.push(y)
+      y += root.gridHeadHeight
+      for (let i = from; i < to; i += columns) {
+        const cards = rows.slice(i, Math.min(to, i + columns))
+        for (let c = 0; c < cards.length; c++)
+          place.push({ line: lines.length, column: c })
+        lines.push({ head: "", count: 0, cards: cards, first: i })
+        tops.push(y)
+        y += root.gridCellHeight
+      }
+    }
+    run(0, folders, "Folders")
+    run(folders, rows.length, "Files")
+    return { lines: lines, place: place, tops: tops }
+  }
 
   // The path as crumbs. Under home it starts at Home rather than at the
   // root, which is how people think of their own files.
@@ -643,18 +682,18 @@ ApplicationWindow {
   // Both views lay entries out on a fixed pitch, so the band's bounds give
   // the covered indices by arithmetic; no per-item hit test is needed.
   function bandGrid(left, top, right, bottom) {
-    const columns = Math.max(1, Math.floor(gridBrowser.width / gridBrowser.cellWidth))
-    const firstRow = Math.max(0, Math.floor(top / gridBrowser.cellHeight))
-    const lastRow = Math.floor(bottom / gridBrowser.cellHeight)
+    const layout = root.gridLayout
     const firstColumn = Math.max(0, Math.floor(left / gridBrowser.cellWidth))
-    const lastColumn = Math.min(columns - 1, Math.floor(right / gridBrowser.cellWidth))
+    const lastColumn = Math.min(root.gridColumns - 1, Math.floor(right / gridBrowser.cellWidth))
     let hits = []
-    for (let r = firstRow; r <= lastRow; r++)
-      for (let c = firstColumn; c <= lastColumn; c++) {
-        const at = r * columns + c
-        if (at >= 0 && at < root.rows.length)
-          hits.push(root.rows[at])
-      }
+    for (let l = 0; l < layout.lines.length; l++) {
+      const line = layout.lines[l]
+      const y = layout.tops[l]
+      if (line.head.length > 0 || y + root.gridCellHeight <= top || y > bottom)
+        continue
+      for (let c = firstColumn; c <= Math.min(lastColumn, line.cards.length - 1); c++)
+        hits.push(line.cards[c])
+    }
     return hits
   }
 
@@ -2649,8 +2688,28 @@ ApplicationWindow {
   function displayIndex(row) { return root.rows.indexOf(row) }
 
   function columns() {
-    return root.view === "grid"
-      ? Math.max(1, Math.floor(gridBrowser.width / gridBrowser.cellWidth)) : 1
+    return root.view === "grid" ? root.gridColumns : 1
+  }
+
+  // Up and Down in the grid step a line of cards, keeping the column and
+  // passing over the headings between the folders and the files.
+  function moveLine(step, extend) {
+    const at = root.displayIndex(root.focusRow)
+    if (root.view !== "grid" || at < 0) {
+      root.moveFocus(step * root.columns(), extend)
+      return
+    }
+    const layout = root.gridLayout
+    const here = layout.place[at]
+    let l = here.line + step
+    while (l >= 0 && l < layout.lines.length && layout.lines[l].head.length > 0)
+      l += step
+    if (l < 0 || l >= layout.lines.length) {
+      root.focusOn(step > 0 ? root.rows.length - 1 : 0, extend)
+      return
+    }
+    const line = layout.lines[l]
+    root.focusOn(line.first + Math.min(here.column, line.cards.length - 1), extend)
   }
 
   // Move the focus `delta` places in display order. With `extend` the
@@ -2676,15 +2735,22 @@ ApplicationWindow {
     } else {
       root.bridge.selectRows([row])
     }
-    if (root.view === "grid")
-      gridBrowser.positionViewAtIndex(index, GridView.Contain)
+    if (root.view === "grid") {
+      const place = root.gridLayout.place[index]
+      if (place) {
+        // Bring the heading into view with the first line under it.
+        if (place.line > 0 && root.gridLayout.lines[place.line - 1].head.length > 0)
+          gridBrowser.positionViewAtIndex(place.line - 1, ListView.Contain)
+        gridBrowser.positionViewAtIndex(place.line, ListView.Contain)
+      }
+    }
     else
       listBrowser.positionViewAtIndex(index, ListView.Contain)
   }
 
   function pageSize() {
     const view = root.view === "grid" ? gridBrowser : listBrowser
-    const pitch = root.view === "grid" ? gridBrowser.cellHeight : root.rowHeight
+    const pitch = root.view === "grid" ? root.gridCellHeight : root.rowHeight
     return Math.max(1, Math.floor(view.height / pitch)) * root.columns()
   }
 
@@ -2753,10 +2819,10 @@ ApplicationWindow {
                  || emptyConfirm.opened || appPicker.opened || propertiesSheet.opened
                  || bulkSheet.opened || pickName.editing || root.inlineKind !== ""
 
-  Shortcut { sequences: ["Down"]; enabled: !root.typing; onActivated: root.moveFocus(root.columns(), false) }
-  Shortcut { sequences: ["Up"]; enabled: !root.typing; onActivated: root.moveFocus(-root.columns(), false) }
-  Shortcut { sequences: ["Shift+Down"]; enabled: !root.typing; onActivated: root.moveFocus(root.columns(), true) }
-  Shortcut { sequences: ["Shift+Up"]; enabled: !root.typing; onActivated: root.moveFocus(-root.columns(), true) }
+  Shortcut { sequences: ["Down"]; enabled: !root.typing; onActivated: root.moveLine(1, false) }
+  Shortcut { sequences: ["Up"]; enabled: !root.typing; onActivated: root.moveLine(-1, false) }
+  Shortcut { sequences: ["Shift+Down"]; enabled: !root.typing; onActivated: root.moveLine(1, true) }
+  Shortcut { sequences: ["Shift+Up"]; enabled: !root.typing; onActivated: root.moveLine(-1, true) }
   Shortcut { sequences: ["Right"]; enabled: !root.typing && root.view === "grid"; onActivated: root.moveFocus(1, false) }
   Shortcut { sequences: ["Left"]; enabled: !root.typing && root.view === "grid"; onActivated: root.moveFocus(-1, false) }
   Shortcut { sequences: ["Shift+Right"]; enabled: !root.typing && root.view === "grid"; onActivated: root.moveFocus(1, true) }
@@ -2815,6 +2881,7 @@ ApplicationWindow {
   }
   Shortcut { sequences: [StandardKey.Undo]; enabled: !root.typing; onActivated: root.bridge.undo() }
   Shortcut { sequences: ["Ctrl+B"]; enabled: !root.typing; onActivated: root.toggleRail() }
+  Shortcut { sequences: ["Ctrl+I"]; enabled: !root.typing; onActivated: root.togglePreview() }
   Shortcut { sequences: ["Ctrl+1"]; onActivated: root.view = "list" }
   Shortcut { sequences: ["Ctrl+2"]; onActivated: root.view = "grid" }
 
@@ -4104,6 +4171,19 @@ ApplicationWindow {
       visible: !root.trashOpen && !root.recentOpen && root.width >= 1000
       Tab { height: parent.height; text: "Grid"; active: root.view === "grid"; onClicked: root.view = "grid" }
       Tab { height: parent.height; text: "List"; active: root.view !== "grid"; onClicked: root.view = "list" }
+      Item { width: 12; height: parent.height }
+      // Shows or hides the right-hand panel, as Collapse does the left.
+      IconButton {
+        anchors.verticalCenter: parent.verticalCenter
+        implicitWidth: 32
+        implicitHeight: 32
+        bare: true
+        on: root.previewWanted
+        icon: "panel-right"
+        iconSize: 16
+        hint: (root.previewWanted ? "Hide" : "Show") + " the side panel (Ctrl+I)"
+        onClicked: root.togglePreview()
+      }
     }
 
     // ---- What to make ----
@@ -4699,6 +4779,19 @@ ApplicationWindow {
           }
           trailing: root.sortKey.toUpperCase() + (root.sortAscending ? "  ▲" : "  ▼")
           onTrailingClicked: root.applySort(root.sortKey)
+          // The card size, while the grid shows.
+          tools: [
+            HudChoice { visible: root.view === "grid"; text: "Large"; active: !root.gridCompact; onPicked: root.gridCompact = false },
+            Text {
+              visible: root.view === "grid"
+              anchors.verticalCenter: parent.verticalCenter
+              text: "/"
+              color: Theme.cLine
+              font.family: Theme.fontMono
+              font.pixelSize: 11
+            },
+            HudChoice { visible: root.view === "grid"; text: "Compact"; active: root.gridCompact; onPicked: root.gridCompact = true }
+          ]
         }
 
         Item {
@@ -6119,7 +6212,7 @@ ApplicationWindow {
         }
 
         // ---- Grid ----
-        GridView {
+        ListView {
           id: gridBrowser
           anchors.left: parent.left
           anchors.right: parent.right
@@ -6128,9 +6221,10 @@ ApplicationWindow {
           anchors.margins: 0
           visible: !root.deepSearch && !root.recentOpen && !root.trashOpen && !root.homeOpen && root.view === "grid" && root.rows.length > 0
           clip: true
-          model: root.rows
-          cellWidth: Math.floor(width / Math.max(2, Math.floor(width / 200)))
-          cellHeight: 170
+          // Cards on a fixed pitch, in lines under a heading per kind.
+          readonly property real cellWidth: Math.floor(width / root.gridColumns)
+          readonly property real cellHeight: root.gridCellHeight
+          model: root.gridLayout.lines
           boundsBehavior: Flickable.StopAtBounds
           // Resizing changes the layout constantly. Holding a screen
           // of delegates either side keeps that from rebuilding them,
@@ -6184,236 +6278,288 @@ ApplicationWindow {
           }
 
           delegate: Item {
-            id: tileHost
-            required property int modelData
-            readonly property int entry: modelData
-            readonly property bool selected: {
-              void root.revision
-              return root.sweepMark[entry] === true || root.bridge.entrySelected(entry)
-            }
-            readonly property bool folder: {
-              void root.revision
-              return root.bridge.entryIsDirectory(entry)
-            }
-            readonly property string name: {
-              void root.revision
-              return root.bridge.entryName(entry)
-            }
-            readonly property string thumbnail: {
-              void root.revision
-              return tileHost.folder ? "" : root.bridge.entryThumbnail(tileHost.entry)
-            }
-            readonly property bool pictured: tileHost.thumbnail.length > 0 && cardPicture.status === Image.Ready
+            id: gridLine
+            required property var modelData
+            readonly property bool heading: gridLine.modelData.head.length > 0
+            width: gridBrowser.width
+            height: gridLine.heading ? root.gridHeadHeight : gridBrowser.cellHeight
 
-            width: gridBrowser.cellWidth
-            height: gridBrowser.cellHeight
-            opacity: root.isHidden(tileHost.name) ? 0.5 : 1
-
-            readonly property string tag: root.bridge.typeTag(tileHost.name, tileHost.folder)
-
-            // The Store's app card: the type tag set large, the
-            // name, what it is, and a flag at the foot.
-            Item {
-              id: card
-              anchors.fill: parent
-              anchors.margins: 7
-              clip: true
-
-              // The panel outline: a cut top-right corner with its accent
-              // edge and a bracket at the top left, as the storage gauge.
-              ChamferPanel {
-                anchors.fill: parent
-                fill: tileHost.selected ? Theme.cWash : (tileMouse.containsMouse ? Theme.cDim : Theme.cPanel)
-                stroke: "transparent"
-                accentEdge: false
-              }
-
-              // A picture or video fills the top of its card.
-              Image {
-                id: cardPicture
-                anchors.left: parent.left
-                anchors.right: parent.right
-                anchors.top: parent.top
-                anchors.margins: 1
-                height: parent.height * 0.42
-                visible: tileHost.pictured
-                source: tileHost.thumbnail
-                fillMode: Image.PreserveAspectCrop
-                sourceSize: Qt.size(width * 2, height * 2)
-                asynchronous: true
-              }
-              ChamferPanel {
-                anchors.fill: parent
-                fill: "transparent"
-                backdrop: Theme.cBase
-                stroke: tileHost.selected ? Theme.cGreen
-                      : root.focusRow === tileHost.entry || tileMouse.containsMouse ? Theme.cLine : Theme.cDead
-              }
-              CornerBrackets {
-                anchors.fill: parent
-                anchors.margins: 6
-                size: 9
-                weight: 1
-                bottomLeft: false
-                bottomRight: false
-              }
-
+            // The heading over a run: FOLDERS 04, FILES 35.
+            Row {
+              id: gridHead
+              visible: gridLine.heading
+              x: 7
+              anchors.bottom: parent.bottom
+              anchors.bottomMargin: 12
+              spacing: 10
               Text {
-                x: 18
-                y: 16
-                visible: !tileHost.pictured
-                text: tileHost.tag
-                color: Theme.typeColor(tileHost.tag)
-                font.family: Theme.fontBrand
-                font.pixelSize: 26
-                font.weight: Font.ExtraBold
+                text: gridLine.modelData.head.toUpperCase()
+                color: Theme.cMuted
+                font.family: Theme.fontMono
+                font.pixelSize: 10
+                font.bold: true
+                font.letterSpacing: 3
               }
-
-              Column {
-                anchors.left: parent.left
-                anchors.right: parent.right
-                anchors.bottom: cardFlag.top
-                anchors.leftMargin: 18
-                anchors.rightMargin: 18
-                anchors.bottomMargin: 14
-                spacing: 5
-                Text {
-                  id: cardName
-                  width: parent.width
-                  text: tileHost.name
-                  elide: Text.ElideMiddle
-                  color: Theme.cFg
-                  font.family: Theme.fontHuman
-                  font.pixelSize: 14
-                  font.weight: Font.DemiBold
-                }
-                Text {
-                  width: parent.width
-                  elide: Text.ElideRight
-                  text: {
-                    void root.revision
-                    const when = root.bridge.stampText(root.bridge.entryModified(tileHost.entry))
-                    if (tileHost.folder) {
-                      const held = root.bridge.entryTotal(root.bridge.entryPath(tileHost.entry), root.showHidden)
-                      return (held < 0 ? "Folder" : held + (held === 1 ? " item" : " items")) + "  ·  " + when
-                    }
-                    return root.bridge.entryDetail(tileHost.entry) + "  ·  " + when
-                  }
-                  color: Theme.cMuted
-                  font.family: Theme.fontHuman
-                  font.pixelSize: 12
-                }
-              }
-
-              Row {
-                id: cardFlag
-                anchors.left: parent.left
-                anchors.bottom: parent.bottom
-                anchors.leftMargin: 18
-                anchors.bottomMargin: 16
-                spacing: 6
-                Rectangle { width: 6; height: 6; color: Theme.typeColor(tileHost.tag); anchors.verticalCenter: parent.verticalCenter }
-                Text {
-                  text: tileHost.tag
-                  color: Theme.typeColor(tileHost.tag)
-                  font.family: Theme.fontMono
-                  font.pixelSize: 9
-                  font.letterSpacing: 2
-                  font.bold: true
-                }
-                Rectangle { width: 6; height: 6; color: Theme.typeColor(tileHost.tag); anchors.verticalCenter: parent.verticalCenter }
+              Text {
+                text: root.pad2(gridLine.modelData.count)
+                color: Theme.cGreen
+                font.family: Theme.fontMono
+                font.pixelSize: 10
+                font.bold: true
+                font.letterSpacing: 2
               }
             }
+            Rectangle {
+              visible: gridLine.heading
+              anchors.left: gridHead.right
+              anchors.leftMargin: 14
+              anchors.right: parent.right
+              anchors.rightMargin: 7
+              anchors.verticalCenter: gridHead.verticalCenter
+              height: 1
+              color: Theme.cDead
+            }
 
-              // A folder takes what is dropped on it.
-              DropArea {
-                anchors.fill: parent
-                enabled: root.bridge.entryIsDirectory(tileHost.entry) && !tileHost.selected
-                onDropped: function (drop) { root.dropInto(drop, root.bridge.entryPath(tileHost.entry)) }
-                Rectangle {
+            Repeater {
+              model: gridLine.modelData.cards
+              delegate: Item {
+                id: tileHost
+                required property int modelData
+                required property int index
+                x: tileHost.index * gridBrowser.cellWidth
+                readonly property int entry: modelData
+                readonly property bool selected: {
+                  void root.revision
+                  return root.sweepMark[entry] === true || root.bridge.entrySelected(entry)
+                }
+                readonly property bool folder: {
+                  void root.revision
+                  return root.bridge.entryIsDirectory(entry)
+                }
+                readonly property string name: {
+                  void root.revision
+                  return root.bridge.entryName(entry)
+                }
+                readonly property string thumbnail: {
+                  void root.revision
+                  return tileHost.folder ? "" : root.bridge.entryThumbnail(tileHost.entry)
+                }
+                readonly property bool pictured: tileHost.thumbnail.length > 0 && cardPicture.status === Image.Ready
+
+                width: gridBrowser.cellWidth
+                height: gridBrowser.cellHeight
+                opacity: root.isHidden(tileHost.name) ? 0.5 : 1
+
+                readonly property string tag: root.bridge.typeTag(tileHost.name, tileHost.folder)
+                // Compact cards keep every part, set smaller and closer.
+                readonly property bool compact: root.gridCompact
+                readonly property int inset: tileHost.compact ? 13 : 18
+
+                // The Store's app card: the type tag set large, the
+                // name, what it is, and a flag at the foot.
+                Item {
+                  id: card
                   anchors.fill: parent
-                  visible: parent.containsDrag
-                  color: "transparent"
-                  radius: 0
-                  border.width: 1
-                  border.color: Theme.highlight
-                }
-              }
+                  anchors.margins: 7
+                  clip: true
 
-
-              MouseArea {
-                id: tileMouse
-                anchors.fill: parent
-                hoverEnabled: true
-                cursorShape: Qt.PointingHandCursor
-                preventStealing: true
-                acceptedButtons: Qt.LeftButton | Qt.RightButton
-                onPressed: function (mouse) {
-                  if (mouse.button !== Qt.LeftButton)
-                    return
-                  const at = tileMouse.mapToItem(gridBrowser.contentItem, mouse.x, mouse.y)
-                  if (root.armDrag(tileHost.entry))
-                    return
-                  root.sweepBegin(at.x, at.y)
-                }
-                onPositionChanged: function (mouse) {
-                  if (!tileMouse.pressed || !(tileMouse.pressedButtons & Qt.LeftButton))
-                    return
-                  const at = tileMouse.mapToItem(gridBrowser.contentItem, mouse.x, mouse.y)
-                  if (root.dragArmed) {
-                    root.followDrag(at.x, at.y)
-                    return
+                  // The panel outline: a cut top-right corner with its accent
+                  // edge and a bracket at the top left, as the storage gauge.
+                  ChamferPanel {
+                    anchors.fill: parent
+                    fill: tileHost.selected ? Theme.cWash : (tileMouse.containsMouse ? Theme.cDim : Theme.cPanel)
+                    stroke: "transparent"
+                    accentEdge: false
                   }
-                  root.sweepMove(at.x, at.y)
-                }
-                onReleased: {
-                root.dragArmed = false
-                root.sweepRelease()
-              }
-                onClicked: function (mouse) {
-                  if (mouse.button === Qt.RightButton) {
-                    root.openEntryMenu(tileHost.entry)
-                    return
-                  }
-                  if (root.sweepConsumed())
-                    return
-                  root.pick(tileHost.entry, mouse.modifiers & (Qt.ControlModifier | Qt.ShiftModifier))
-                }
-                onDoubleClicked: root.activateRow(tileHost.entry)
-                onCanceled: root.sweepRelease()
-              }
 
-            // The bookmark star a folder card carries, and the menu.
-            IconButton {
-              anchors.right: card.right
-              anchors.rightMargin: 40
-              anchors.top: card.top
-              anchors.topMargin: 8
-              width: 28
-              height: 28
-              implicitWidth: 28
-              implicitHeight: 28
-              visible: tileHost.folder && (tileMouse.containsMouse || hovered)
-              bare: true
-              icon: "star"
-              iconSize: 15
-              hint: "Bookmark"
-              onClicked: root.bridge.addBookmark(root.bridge.entryPath(tileHost.entry))
-            }
-            IconButton {
-              anchors.right: card.right
-              anchors.top: card.top
-              anchors.margins: 8
-              width: 28
-              height: 28
-              implicitWidth: 28
-              implicitHeight: 28
-              visible: tileMouse.containsMouse || hovered || tileHost.selected
-              bare: true
-              icon: "ellipsis"
-              iconSize: 15
-              hint: "More"
-              onClicked: root.openEntryMenu(tileHost.entry)
+                  // A picture or video fills the top of its card.
+                  Image {
+                    id: cardPicture
+                    anchors.left: parent.left
+                    anchors.right: parent.right
+                    anchors.top: parent.top
+                    anchors.margins: 1
+                    height: parent.height * (tileHost.compact ? 0.36 : 0.42)
+                    visible: tileHost.pictured
+                    source: tileHost.thumbnail
+                    fillMode: Image.PreserveAspectCrop
+                    sourceSize: Qt.size(width * 2, height * 2)
+                    asynchronous: true
+                  }
+                  ChamferPanel {
+                    anchors.fill: parent
+                    fill: "transparent"
+                    backdrop: Theme.cBase
+                    stroke: tileHost.selected ? Theme.cGreen
+                          : root.focusRow === tileHost.entry || tileMouse.containsMouse ? Theme.cLine : Theme.cDead
+                  }
+                  CornerBrackets {
+                    anchors.fill: parent
+                    anchors.margins: 6
+                    size: 9
+                    weight: 1
+                    bottomLeft: false
+                    bottomRight: false
+                  }
+
+                  Text {
+                    x: tileHost.inset
+                    y: tileHost.compact ? 11 : 16
+                    visible: !tileHost.pictured
+                    text: tileHost.tag
+                    color: Theme.typeColor(tileHost.tag)
+                    font.family: Theme.fontBrand
+                    font.pixelSize: tileHost.compact ? 17 : 26
+                    font.weight: Font.ExtraBold
+                  }
+
+                  Column {
+                    anchors.left: parent.left
+                    anchors.right: parent.right
+                    anchors.bottom: cardFlag.top
+                    anchors.leftMargin: tileHost.inset
+                    anchors.rightMargin: tileHost.inset
+                    anchors.bottomMargin: tileHost.compact ? 9 : 14
+                    spacing: tileHost.compact ? 3 : 5
+                    Text {
+                      id: cardName
+                      width: parent.width
+                      text: tileHost.name
+                      elide: Text.ElideMiddle
+                      color: Theme.cFg
+                      font.family: Theme.fontHuman
+                      font.pixelSize: tileHost.compact ? 13 : 14
+                      font.weight: Font.DemiBold
+                    }
+                    Text {
+                      width: parent.width
+                      elide: Text.ElideRight
+                      text: {
+                        void root.revision
+                        const when = root.bridge.stampText(root.bridge.entryModified(tileHost.entry))
+                        if (tileHost.folder) {
+                          const held = root.bridge.entryTotal(root.bridge.entryPath(tileHost.entry), root.showHidden)
+                          return (held < 0 ? "Folder" : held + (held === 1 ? " item" : " items")) + "  ·  " + when
+                        }
+                        return root.bridge.entryDetail(tileHost.entry) + "  ·  " + when
+                      }
+                      color: Theme.cMuted
+                      font.family: Theme.fontHuman
+                      font.pixelSize: tileHost.compact ? 11 : 12
+                    }
+                  }
+
+                  Row {
+                    id: cardFlag
+                    anchors.left: parent.left
+                    anchors.bottom: parent.bottom
+                    anchors.leftMargin: tileHost.inset
+                    anchors.bottomMargin: tileHost.compact ? 11 : 16
+                    spacing: 6
+                    Rectangle { width: 6; height: 6; color: Theme.typeColor(tileHost.tag); anchors.verticalCenter: parent.verticalCenter }
+                    Text {
+                      text: tileHost.tag
+                      color: Theme.typeColor(tileHost.tag)
+                      font.family: Theme.fontMono
+                      font.pixelSize: 9
+                      font.letterSpacing: 2
+                      font.bold: true
+                    }
+                    Rectangle { width: 6; height: 6; color: Theme.typeColor(tileHost.tag); anchors.verticalCenter: parent.verticalCenter }
+                  }
+                }
+
+                  // A folder takes what is dropped on it.
+                  DropArea {
+                    anchors.fill: parent
+                    enabled: root.bridge.entryIsDirectory(tileHost.entry) && !tileHost.selected
+                    onDropped: function (drop) { root.dropInto(drop, root.bridge.entryPath(tileHost.entry)) }
+                    Rectangle {
+                      anchors.fill: parent
+                      visible: parent.containsDrag
+                      color: "transparent"
+                      radius: 0
+                      border.width: 1
+                      border.color: Theme.highlight
+                    }
+                  }
+
+
+                  MouseArea {
+                    id: tileMouse
+                    anchors.fill: parent
+                    hoverEnabled: true
+                    cursorShape: Qt.PointingHandCursor
+                    preventStealing: true
+                    acceptedButtons: Qt.LeftButton | Qt.RightButton
+                    onPressed: function (mouse) {
+                      if (mouse.button !== Qt.LeftButton)
+                        return
+                      const at = tileMouse.mapToItem(gridBrowser.contentItem, mouse.x, mouse.y)
+                      if (root.armDrag(tileHost.entry))
+                        return
+                      root.sweepBegin(at.x, at.y)
+                    }
+                    onPositionChanged: function (mouse) {
+                      if (!tileMouse.pressed || !(tileMouse.pressedButtons & Qt.LeftButton))
+                        return
+                      const at = tileMouse.mapToItem(gridBrowser.contentItem, mouse.x, mouse.y)
+                      if (root.dragArmed) {
+                        root.followDrag(at.x, at.y)
+                        return
+                      }
+                      root.sweepMove(at.x, at.y)
+                    }
+                    onReleased: {
+                    root.dragArmed = false
+                    root.sweepRelease()
+                  }
+                    onClicked: function (mouse) {
+                      if (mouse.button === Qt.RightButton) {
+                        root.openEntryMenu(tileHost.entry)
+                        return
+                      }
+                      if (root.sweepConsumed())
+                        return
+                      root.pick(tileHost.entry, mouse.modifiers & (Qt.ControlModifier | Qt.ShiftModifier))
+                    }
+                    onDoubleClicked: root.activateRow(tileHost.entry)
+                    onCanceled: root.sweepRelease()
+                  }
+
+                // The bookmark star a folder card carries, and the menu.
+                IconButton {
+                  anchors.right: card.right
+                  anchors.rightMargin: 40
+                  anchors.top: card.top
+                  anchors.topMargin: 8
+                  width: 28
+                  height: 28
+                  implicitWidth: 28
+                  implicitHeight: 28
+                  visible: tileHost.folder && (tileMouse.containsMouse || hovered)
+                  bare: true
+                  icon: "star"
+                  iconSize: 15
+                  hint: "Bookmark"
+                  onClicked: root.bridge.addBookmark(root.bridge.entryPath(tileHost.entry))
+                }
+                IconButton {
+                  anchors.right: card.right
+                  anchors.top: card.top
+                  anchors.margins: 8
+                  width: 28
+                  height: 28
+                  implicitWidth: 28
+                  implicitHeight: 28
+                  visible: tileMouse.containsMouse || hovered || tileHost.selected
+                  bare: true
+                  icon: "ellipsis"
+                  iconSize: 15
+                  hint: "More"
+                  onClicked: root.openEntryMenu(tileHost.entry)
+                }
+              }
             }
           }
         }
