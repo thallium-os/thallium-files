@@ -82,6 +82,12 @@ ApplicationWindow {
                   && !root.trashOpen && !root.recentOpen && !root.deepSearch
                   && root.query.length === 0 && root.bridge.homePath.length > 0
                   && root.bridge.currentPath === root.bridge.homePath
+  // Whether the open folder's own entries are what is on screen. Home, Recent,
+  // Trash, search results and Settings are drawn over a folder that stays
+  // loaded, selection and all, so whatever selects or acts on its entries has
+  // to ask this first or it reaches files nobody can see.
+  readonly property bool filesShown: !root.homeOpen && !root.recentOpen && !root.trashOpen
+                  && !root.deepSearch && !root.settingsOpen
   Connections {
     target: root.bridge
     function onCurrentPathChanged() { root.homeBrowsing = false }
@@ -1052,7 +1058,8 @@ ApplicationWindow {
   }
 
   function selectAll() {
-    root.bridge.selectRows(root.rows)
+    if (root.filesShown)
+      root.bridge.selectRows(root.rows)
   }
 
   // A Thallium 81 menu item: icon, label and a right-aligned mono
@@ -1374,7 +1381,7 @@ ApplicationWindow {
       iconName: "x"
       shortcut: "⇧ DEL"
       danger: true
-      onTriggered: deleteConfirm.open()
+      onTriggered: root.confirmDelete()
     }
   }
 
@@ -1875,7 +1882,7 @@ ApplicationWindow {
 
   Shortcut {
     sequences: ["Alt+Return", "Alt+Enter"]
-    enabled: !root.typing
+    enabled: !root.typing && root.filesShown
     onActivated: root.showProperties(root.firstSelectedRow())
   }
 
@@ -2107,7 +2114,7 @@ ApplicationWindow {
     enabled: !root.typing && !root.trashOpen && !root.recentOpen
     // With entries held it duplicates them; with nothing held it
     // bookmarks the folder, as it always has.
-    onActivated: root.selectedCount > 0 ? root.duplicateSelected() : root.bridge.addBookmark(root.bridge.currentPath)
+    onActivated: root.filesShown && root.selectedCount > 0 ? root.duplicateSelected() : root.bridge.addBookmark(root.bridge.currentPath)
   }
 
   // ---- Bulk rename ----
@@ -2610,7 +2617,7 @@ ApplicationWindow {
 
   Shortcut {
     sequence: "F2"
-    enabled: !namePrompt.opened
+    enabled: !root.typing && root.filesShown
     onActivated: root.selectedCount > 1 ? root.beginBulkRename() : root.beginRename(root.firstSelectedRow())
   }
 
@@ -2790,6 +2797,8 @@ ApplicationWindow {
   }
 
   function findTyped(text) {
+    if (!root.filesShown)
+      return
     root.typed += text.toLowerCase()
     typeAhead.restart()
     for (let i = 0; i < root.rows.length; i++)
@@ -2819,27 +2828,27 @@ ApplicationWindow {
                  || emptyConfirm.opened || appPicker.opened || propertiesSheet.opened
                  || bulkSheet.opened || pickName.editing || root.inlineKind !== ""
 
-  Shortcut { sequences: ["Down"]; enabled: !root.typing; onActivated: root.moveLine(1, false) }
-  Shortcut { sequences: ["Up"]; enabled: !root.typing; onActivated: root.moveLine(-1, false) }
-  Shortcut { sequences: ["Shift+Down"]; enabled: !root.typing; onActivated: root.moveLine(1, true) }
-  Shortcut { sequences: ["Shift+Up"]; enabled: !root.typing; onActivated: root.moveLine(-1, true) }
-  Shortcut { sequences: ["Right"]; enabled: !root.typing && root.view === "grid"; onActivated: root.moveFocus(1, false) }
-  Shortcut { sequences: ["Left"]; enabled: !root.typing && root.view === "grid"; onActivated: root.moveFocus(-1, false) }
-  Shortcut { sequences: ["Shift+Right"]; enabled: !root.typing && root.view === "grid"; onActivated: root.moveFocus(1, true) }
-  Shortcut { sequences: ["Shift+Left"]; enabled: !root.typing && root.view === "grid"; onActivated: root.moveFocus(-1, true) }
-  Shortcut { sequences: ["Home"]; enabled: !root.typing; onActivated: if (root.rows.length > 0) root.focusOn(0, false) }
-  Shortcut { sequences: ["End"]; enabled: !root.typing; onActivated: if (root.rows.length > 0) root.focusOn(root.rows.length - 1, false) }
-  Shortcut { sequences: ["Shift+Home"]; enabled: !root.typing; onActivated: if (root.rows.length > 0) root.focusOn(0, true) }
-  Shortcut { sequences: ["Shift+End"]; enabled: !root.typing; onActivated: if (root.rows.length > 0) root.focusOn(root.rows.length - 1, true) }
-  Shortcut { sequences: ["PgDown"]; enabled: !root.typing; onActivated: root.moveFocus(root.pageSize(), false) }
-  Shortcut { sequences: ["PgUp"]; enabled: !root.typing; onActivated: root.moveFocus(-root.pageSize(), false) }
-  Shortcut { sequences: ["Return", "Enter"]; enabled: !root.typing && root.query.length === 0; onActivated: root.activateSelection() }
+  Shortcut { sequences: ["Down"]; enabled: !root.typing && root.filesShown; onActivated: root.moveLine(1, false) }
+  Shortcut { sequences: ["Up"]; enabled: !root.typing && root.filesShown; onActivated: root.moveLine(-1, false) }
+  Shortcut { sequences: ["Shift+Down"]; enabled: !root.typing && root.filesShown; onActivated: root.moveLine(1, true) }
+  Shortcut { sequences: ["Shift+Up"]; enabled: !root.typing && root.filesShown; onActivated: root.moveLine(-1, true) }
+  Shortcut { sequences: ["Right"]; enabled: !root.typing && root.filesShown && root.view === "grid"; onActivated: root.moveFocus(1, false) }
+  Shortcut { sequences: ["Left"]; enabled: !root.typing && root.filesShown && root.view === "grid"; onActivated: root.moveFocus(-1, false) }
+  Shortcut { sequences: ["Shift+Right"]; enabled: !root.typing && root.filesShown && root.view === "grid"; onActivated: root.moveFocus(1, true) }
+  Shortcut { sequences: ["Shift+Left"]; enabled: !root.typing && root.filesShown && root.view === "grid"; onActivated: root.moveFocus(-1, true) }
+  Shortcut { sequences: ["Home"]; enabled: !root.typing && root.filesShown; onActivated: if (root.rows.length > 0) root.focusOn(0, false) }
+  Shortcut { sequences: ["End"]; enabled: !root.typing && root.filesShown; onActivated: if (root.rows.length > 0) root.focusOn(root.rows.length - 1, false) }
+  Shortcut { sequences: ["Shift+Home"]; enabled: !root.typing && root.filesShown; onActivated: if (root.rows.length > 0) root.focusOn(0, true) }
+  Shortcut { sequences: ["Shift+End"]; enabled: !root.typing && root.filesShown; onActivated: if (root.rows.length > 0) root.focusOn(root.rows.length - 1, true) }
+  Shortcut { sequences: ["PgDown"]; enabled: !root.typing && root.filesShown; onActivated: root.moveFocus(root.pageSize(), false) }
+  Shortcut { sequences: ["PgUp"]; enabled: !root.typing && root.filesShown; onActivated: root.moveFocus(-root.pageSize(), false) }
+  Shortcut { sequences: ["Return", "Enter"]; enabled: !root.typing && root.filesShown && root.query.length === 0; onActivated: root.activateSelection() }
   Shortcut { sequences: ["Backspace", "Alt+Up"]; enabled: !root.typing; onActivated: root.bridge.up() }
   Shortcut { sequences: ["Alt+Left", "Back"]; enabled: !root.typing; onActivated: root.bridge.back() }
   Shortcut { sequences: ["Alt+Right", "Forward"]; enabled: !root.typing; onActivated: root.bridge.forward() }
   Shortcut { sequences: ["F5", "Ctrl+R"]; enabled: !root.typing; onActivated: root.bridge.refresh() }
-  Shortcut { sequences: [StandardKey.SelectAll]; enabled: !root.typing; onActivated: root.selectAll() }
-  Shortcut { sequences: ["Ctrl+Space"]; enabled: !root.typing && root.focusRow >= 0; onActivated: root.bridge.toggleSelection(root.focusRow) }
+  Shortcut { sequences: [StandardKey.SelectAll]; enabled: !root.typing && root.filesShown; onActivated: root.selectAll() }
+  Shortcut { sequences: ["Ctrl+Space"]; enabled: !root.typing && root.filesShown && root.focusRow >= 0; onActivated: root.bridge.toggleSelection(root.focusRow) }
   Shortcut {
     sequences: ["Escape"]
     enabled: !root.typing
@@ -2859,15 +2868,15 @@ ApplicationWindow {
       root.release()
     }
   }
-  Shortcut { sequences: ["Delete"]; enabled: !root.typing && root.selectedCount > 0; onActivated: root.confirmTrash() }
-  Shortcut { sequences: ["Shift+Delete"]; enabled: !root.typing && root.selectedCount > 0; onActivated: deleteConfirm.open() }
+  Shortcut { sequences: ["Delete"]; enabled: !root.typing && root.filesShown && root.selectedCount > 0; onActivated: root.confirmTrash() }
+  Shortcut { sequences: ["Shift+Delete"]; enabled: !root.typing && root.filesShown && root.selectedCount > 0; onActivated: root.confirmDelete() }
   Shortcut { sequences: ["Ctrl+L", "F6"]; enabled: !root.typing; onActivated: root.editPath() }
   Shortcut { sequences: [StandardKey.Find, "Ctrl+K"]; enabled: !root.typing; onActivated: root.openSearch() }
   // The context menu from the keyboard: for the held entry, or for the
   // folder when nothing is held.
   Shortcut {
     sequences: ["Menu", "Shift+F10"]
-    enabled: !root.typing
+    enabled: !root.typing && root.filesShown
     onActivated: {
       const row = root.focusRow >= 0 && root.bridge.entrySelected(root.focusRow)
         ? root.focusRow : root.firstSelectedRow()
@@ -2888,8 +2897,13 @@ ApplicationWindow {
   // Permanent deletion cannot be undone, so it always asks.
   // ---- Move to trash, asked first ----
   function confirmTrash() {
-    if (root.selectedCount > 0)
+    if (root.filesShown && root.selectedCount > 0)
       trashConfirm.open()
+  }
+
+  function confirmDelete() {
+    if (root.filesShown && root.selectedCount > 0)
+      deleteConfirm.open()
   }
 
   Sheet {
@@ -3063,19 +3077,19 @@ ApplicationWindow {
   // also holds Shift+Delete, which here deletes.
   Shortcut {
     sequences: ["Ctrl+X"]
-    enabled: !root.typing
+    enabled: !root.typing && root.filesShown
     onActivated: root.bridge.offerSelected(true)
   }
 
   Shortcut {
     sequences: ["Ctrl+C", "Ctrl+Insert"]
-    enabled: !root.typing
+    enabled: !root.typing && root.filesShown
     onActivated: root.bridge.offerSelected(false)
   }
 
   Shortcut {
     sequences: ["Ctrl+V", "Shift+Insert"]
-    enabled: !root.typing
+    enabled: !root.typing && !root.trashOpen && !root.recentOpen
     onActivated: root.bridge.pasteFiles()
   }
 
