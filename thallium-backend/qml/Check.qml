@@ -1,6 +1,8 @@
 import QtQuick
 
-// A square check, light when ticked, with an optional label.
+// A square check: filled with the accent and ticked in the void colour
+// when on, a dark well with a hairline edge when off, and the edge lit
+// under the pointer. An optional label sits beside it.
 Item {
   id: check
   property bool checked: false
@@ -19,24 +21,25 @@ Item {
       width: 18
       height: 18
       radius: 0
-      color: check.checked ? Theme.inkSoft : (mouse.containsMouse ? Theme.surfaceHigh : Theme.surface)
+      color: check.checked ? Theme.cGreen : (mouse.containsMouse ? Theme.cDim : Theme.cBase)
       border.width: 1
-      border.color: check.checked ? Theme.inkSoft : Theme.outline
+      border.color: check.checked || mouse.containsMouse ? Theme.cGreen : Theme.cLine
+      Behavior on color { ColorAnimation { duration: Theme.tFast } }
       Icon {
         anchors.centerIn: parent
         visible: check.checked
         name: "check"
         size: 13
-        tint: Theme.tileInk
+        tint: Theme.cBase
       }
     }
     Text {
       visible: check.text.length > 0
       anchors.verticalCenter: parent.verticalCenter
       text: check.text
-      color: Theme.inkSoft
-      font.family: Theme.family
-      font.pixelSize: Theme.text
+      color: Theme.cFg
+      font.family: Theme.fontHuman
+      font.pixelSize: 13
     }
   }
 

@@ -504,11 +504,49 @@ pub fn crumbs_json(crumbs: &[(String, String)]) -> String {
 	format!("[{}]", parts.join(","))
 }
 
+/// What the held entries add up to: how many folders and files, and the
+/// files' own sizes. A folder is not walked, so its contents do not count.
+#[derive(Debug, Default, Clone, Copy, PartialEq, Eq)]
+pub struct Held {
+	pub folders: usize,
+	pub files:   usize,
+	pub bytes:   u64,
+}
+
+impl Held {
+	pub fn of(entries: impl IntoIterator<Item = (bool, u64)>) -> Self {
+		entries.into_iter().fold(Self::default(), |mut held, (folder, size)| {
+			if folder {
+				held.folders += 1;
+			} else {
+				held.files += 1;
+				held.bytes = held.bytes.saturating_add(size);
+			}
+			held
+		})
+	}
+
+	/// "2 folders · 3 files · 1.4 MB": the parts that are there.
+	pub fn line(&self) -> String {
+		let plural =
+			|n: usize, one: &str, many: &str| format!("{n} {}", if n == 1 { one } else { many });
+		let mut parts = Vec::new();
+		if self.folders > 0 {
+			parts.push(plural(self.folders, "folder", "folders"));
+		}
+		if self.files > 0 {
+			parts.push(plural(self.files, "file", "files"));
+			parts.push(readable_size(self.bytes as f64));
+		}
+		parts.join(" · ")
+	}
+}
+
 #[cfg(test)]
 mod tests {
 	use std::collections::HashMap;
 
-	use super::{Listed, Moment, bucket, composition, crumbs, crumbs_json, folder_tree, json_string, kind_name, ordered_rows, parse_toggles, readable_size, rfc3339_seconds, stamp_between, tree_json, type_tag};
+	use super::{Held, Listed, Moment, bucket, composition, crumbs, crumbs_json, folder_tree, json_string, kind_name, ordered_rows, parse_toggles, readable_size, rfc3339_seconds, stamp_between, tree_json, type_tag};
 
 	#[test]
 	fn files_get_their_tags_and_kind_names() {
@@ -640,5 +678,14 @@ mod tests {
 		assert_eq!(parsed.get("/x \"y\""), Some(&true));
 		assert_eq!(parsed.get("/zé"), Some(&false));
 		assert!(parse_toggles("{}").is_empty());
+	}
+
+	#[test]
+	fn held_counts_folders_and_sums_files() {
+		let held = Held::of([(true, 4096), (false, 1000), (false, 400)]);
+		assert_eq!(held, Held { folders: 1, files: 2, bytes: 1400 });
+		assert_eq!(held.line(), format!("1 folder · 2 files · {}", readable_size(1400.0)));
+		assert_eq!(Held::of([(true, 0), (true, 0)]).line(), "2 folders");
+		assert_eq!(Held::default().line(), "");
 	}
 }

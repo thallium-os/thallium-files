@@ -82,6 +82,12 @@ ApplicationWindow {
                   && !root.trashOpen && !root.recentOpen && !root.deepSearch
                   && root.query.length === 0 && root.bridge.homePath.length > 0
                   && root.bridge.currentPath === root.bridge.homePath
+  // Whether the open folder's own entries are what is on screen. Home, Recent,
+  // Trash, search results and Settings are drawn over a folder that stays
+  // loaded, selection and all, so whatever selects or acts on its entries has
+  // to ask this first or it reaches files nobody can see.
+  readonly property bool filesShown: !root.homeOpen && !root.recentOpen && !root.trashOpen
+                  && !root.deepSearch && !root.settingsOpen
   Connections {
     target: root.bridge
     function onCurrentPathChanged() { root.homeBrowsing = false }
@@ -152,6 +158,9 @@ ApplicationWindow {
   readonly property int rowHeight: root.view === "dense" ? Theme.rowHeightDense : 44
 
   property string view: "list"
+  // Grid cards come in two sizes; compact fits more of a big folder.
+  property bool gridCompact: root.bridge.uiValue("grid.compact", "false") === "true"
+  onGridCompactChanged: root.bridge.setUiValue("grid.compact", root.gridCompact ? "true" : "false")
   property bool searchShown: false
   readonly property bool bookmarked: {
     void root.revision
@@ -169,7 +178,8 @@ ApplicationWindow {
   property bool showHidden: false
   // The preview switch remembers one choice for wide windows (open by
   // default) and one for narrow ones (closed by default).
-  property bool previewWide: true
+  property bool previewWide: root.bridge.uiValue("aside.open", "true") === "true"
+  onPreviewWideChanged: root.bridge.setUiValue("aside.open", root.previewWide ? "true" : "false")
   property bool previewNarrow: false
   readonly property bool previewWanted: root.roomForPreview ? root.previewWide : root.previewNarrow
   readonly property bool previewOpen: root.previewWanted && !root.settingsOpen
@@ -209,6 +219,41 @@ ApplicationWindow {
     return text.length > 0 ? text.split(",").map(Number) : []
   }
 
+
+  // The grid in lines: a heading over the folders and one over the files,
+  // each followed by its rows of cards. Folders always sort first, so each
+  // kind is one run. `place` maps a display index to its line and column,
+  // and `tops` gives each line's offset, for the band and the keys.
+  readonly property int gridColumns: Math.max(2, Math.floor(gridBrowser.width / (root.gridCompact ? 150 : 200)))
+  readonly property int gridCellHeight: root.gridCompact ? 124 : 170
+  readonly property int gridHeadHeight: 44
+  readonly property var gridLayout: {
+    const rows = root.rows
+    const columns = root.gridColumns
+    let folders = 0
+    while (folders < rows.length && root.bridge.entryIsDirectory(rows[folders]))
+      folders++
+    const lines = [], place = [], tops = []
+    let y = 0
+    function run(from, to, title) {
+      if (to <= from)
+        return
+      lines.push({ head: title, count: to - from, cards: [], first: from })
+      tops.push(y)
+      y += root.gridHeadHeight
+      for (let i = from; i < to; i += columns) {
+        const cards = rows.slice(i, Math.min(to, i + columns))
+        for (let c = 0; c < cards.length; c++)
+          place.push({ line: lines.length, column: c })
+        lines.push({ head: "", count: 0, cards: cards, first: i })
+        tops.push(y)
+        y += root.gridCellHeight
+      }
+    }
+    run(0, folders, "Folders")
+    run(folders, rows.length, "Files")
+    return { lines: lines, place: place, tops: tops }
+  }
 
   // The path as crumbs. Under home it starts at Home rather than at the
   // root, which is how people think of their own files.
@@ -643,18 +688,18 @@ ApplicationWindow {
   // Both views lay entries out on a fixed pitch, so the band's bounds give
   // the covered indices by arithmetic; no per-item hit test is needed.
   function bandGrid(left, top, right, bottom) {
-    const columns = Math.max(1, Math.floor(gridBrowser.width / gridBrowser.cellWidth))
-    const firstRow = Math.max(0, Math.floor(top / gridBrowser.cellHeight))
-    const lastRow = Math.floor(bottom / gridBrowser.cellHeight)
+    const layout = root.gridLayout
     const firstColumn = Math.max(0, Math.floor(left / gridBrowser.cellWidth))
-    const lastColumn = Math.min(columns - 1, Math.floor(right / gridBrowser.cellWidth))
+    const lastColumn = Math.min(root.gridColumns - 1, Math.floor(right / gridBrowser.cellWidth))
     let hits = []
-    for (let r = firstRow; r <= lastRow; r++)
-      for (let c = firstColumn; c <= lastColumn; c++) {
-        const at = r * columns + c
-        if (at >= 0 && at < root.rows.length)
-          hits.push(root.rows[at])
-      }
+    for (let l = 0; l < layout.lines.length; l++) {
+      const line = layout.lines[l]
+      const y = layout.tops[l]
+      if (line.head.length > 0 || y + root.gridCellHeight <= top || y > bottom)
+        continue
+      for (let c = firstColumn; c <= Math.min(lastColumn, line.cards.length - 1); c++)
+        hits.push(line.cards[c])
+    }
     return hits
   }
 
@@ -1013,7 +1058,8 @@ ApplicationWindow {
   }
 
   function selectAll() {
-    root.bridge.selectRows(root.rows)
+    if (root.filesShown)
+      root.bridge.selectRows(root.rows)
   }
 
   // A Thallium 81 menu item: icon, label and a right-aligned mono
@@ -1177,7 +1223,6 @@ ApplicationWindow {
       root.bridge.offerActions()
       root.offerTick++
     }
-    onClosed: trashLine.disarm()
     readonly property bool folder: {
       void root.revision
       return entryMenu.row >= 0 && root.bridge.entryIsDirectory(entryMenu.row)
@@ -1323,93 +1368,20 @@ ApplicationWindow {
       }
     }
     MenuRule {}
-    // Move to trash arms on the first click and acts on a second within
-    // three seconds, as the Store's destructive buttons do. It is not a
-    // MenuItem, so the first click leaves the menu open.
-    Item {
-      id: trashLine
-      property bool armed: false
-      property int remaining: 3
-      implicitWidth: 300
-      implicitHeight: 36
-      width: parent ? parent.width : implicitWidth
-      function disarm() {
-        trashLine.armed = false
-        trashCountdown.stop()
-      }
-      Timer {
-        id: trashCountdown
-        interval: 1000
-        repeat: true
-        onTriggered: {
-          trashLine.remaining -= 1
-          if (trashLine.remaining <= 0)
-            trashLine.disarm()
-        }
-      }
-      Rectangle {
-        anchors.fill: parent
-        color: trashLine.armed ? Theme.cRed
-          : trashMouse.containsMouse ? Qt.rgba(Theme.cRed.r, Theme.cRed.g, Theme.cRed.b, 0.12) : "transparent"
-        Rectangle {
-          width: 2
-          height: parent.height
-          color: Theme.cRed
-          visible: trashMouse.containsMouse && !trashLine.armed
-        }
-      }
-      Icon {
-        x: 18
-        anchors.verticalCenter: parent.verticalCenter
-        name: "trash-2"
-        size: 14
-        tint: trashLine.armed ? Theme.cBase : Theme.cRed
-      }
-      Text {
-        x: 44
-        anchors.verticalCenter: parent.verticalCenter
-        text: trashLine.armed ? "Click again to trash"
-          : entryMenu.held > 1 ? "Move " + entryMenu.held + " to trash" : "Move to trash"
-        color: trashLine.armed ? Theme.cBase : Theme.cRed
-        font.family: Theme.fontHuman
-        font.pixelSize: 13
-        font.weight: trashLine.armed ? Font.Bold : Font.Medium
-      }
-      Text {
-        anchors.right: parent.right
-        anchors.rightMargin: 18
-        anchors.verticalCenter: parent.verticalCenter
-        text: trashLine.armed ? trashLine.remaining + "S" : "DEL"
-        color: trashLine.armed ? Theme.cBase : Theme.cRed
-        font.family: Theme.fontMono
-        font.pixelSize: 9
-        font.letterSpacing: 2
-        font.bold: trashLine.armed
-      }
-      MouseArea {
-        id: trashMouse
-        anchors.fill: parent
-        hoverEnabled: true
-        cursorShape: Qt.PointingHandCursor
-        onClicked: {
-          if (!trashLine.armed) {
-            trashLine.armed = true
-            trashLine.remaining = 3
-            trashCountdown.restart()
-            return
-          }
-          trashLine.disarm()
-          entryMenu.close()
-          root.bridge.trashSelected()
-        }
-      }
+    // Asks first, in the red alert dialog.
+    MenuLine {
+      text: entryMenu.held > 1 ? "Move " + entryMenu.held + " to trash" : "Move to trash"
+      iconName: "trash-2"
+      shortcut: "DEL"
+      danger: true
+      onTriggered: root.confirmTrash()
     }
     MenuLine {
       text: entryMenu.held > 1 ? "Delete " + entryMenu.held + " permanently" : "Delete permanently"
       iconName: "x"
       shortcut: "⇧ DEL"
       danger: true
-      onTriggered: deleteConfirm.open()
+      onTriggered: root.confirmDelete()
     }
   }
 
@@ -1867,6 +1839,8 @@ ApplicationWindow {
     id: emptyConfirm
     width: 440
     title: "Empty the Trash?"
+    kicker: "Trash"
+    danger: true
     icon: "trash-2"
     onClosed: root.release()
 
@@ -1883,6 +1857,7 @@ ApplicationWindow {
       TextButton { text: "Cancel"; onClicked: emptyConfirm.close() },
       TextButton {
         primary: true
+        danger: true
         text: "Empty Trash"
         onClicked: {
           root.bridge.emptyTrash()
@@ -1907,7 +1882,7 @@ ApplicationWindow {
 
   Shortcut {
     sequences: ["Alt+Return", "Alt+Enter"]
-    enabled: !root.typing
+    enabled: !root.typing && root.filesShown
     onActivated: root.showProperties(root.firstSelectedRow())
   }
 
@@ -1915,6 +1890,7 @@ ApplicationWindow {
     id: propertiesSheet
     width: 480
     title: propertiesSheet.text("name")
+    kicker: "Properties"
     icon: propertiesSheet.number("directory") === 1 ? "folder" : "file"
     onClosed: root.release()
     function text(field) {
@@ -1946,44 +1922,81 @@ ApplicationWindow {
         ["Created", root.modifiedText(propertiesSheet.number("created"))],
         ["Owner", propertiesSheet.text("owner") + " : " + propertiesSheet.text("group")]
       ].filter(function (pair) { return pair[1].length > 0 })
-      delegate: Row {
+      // A spaced mono label and its value, ruled off from the next.
+      delegate: Item {
         id: propRow
         required property var modelData
-        spacing: 14
+        width: parent.width
+        height: Math.max(27, propValue.implicitHeight + 10)
         Text {
-          width: 90
-          text: propRow.modelData[0]
-          color: Theme.inkDim
-          font.family: Theme.family
-          font.pixelSize: 12
+          width: 96
+          anchors.verticalCenter: parent.verticalCenter
+          text: propRow.modelData[0].toUpperCase()
+          color: Theme.cMuted
+          font.family: Theme.fontMono
+          font.pixelSize: 9
+          font.letterSpacing: 2
         }
         Text {
-          width: 310
+          id: propValue
+          x: 110
+          width: parent.width - 110
+          anchors.verticalCenter: parent.verticalCenter
           text: propRow.modelData[1]
           wrapMode: Text.WrapAnywhere
-          color: Theme.ink
-          font.family: Theme.family
-          font.pixelSize: 12
+          color: Theme.cFg
+          font.family: Theme.fontHuman
+          font.pixelSize: 13
         }
+        Rectangle { anchors.bottom: parent.bottom; width: parent.width; height: 1; color: Theme.cDead }
       }
     }
 
-    CrossRule { width: parent.width }
+    Item { width: 1; height: 4 }
 
-    Row {
-      spacing: 14
+    // Who may do what, as the mode string and its octal figure.
+    Item {
+      width: parent.width
+      height: 26
+      Rectangle { width: 2; height: 14; color: Theme.cGreen; anchors.verticalCenter: parent.verticalCenter }
       Text {
-        width: 90
-        text: "Access"
-        color: Theme.inkDim
-        font.family: Theme.family
-        font.pixelSize: 12
+        x: 12
+        anchors.verticalCenter: parent.verticalCenter
+        text: "ACCESS"
+        color: Theme.cFg
+        font.family: Theme.fontMono
+        font.pixelSize: 10
+        font.bold: true
+        font.letterSpacing: 3
       }
-      Text {
-        text: propertiesSheet.text("mode")
-        color: Theme.ink
-        font.family: Theme.family
-        font.pixelSize: 12
+      Row {
+        anchors.right: parent.right
+        anchors.verticalCenter: parent.verticalCenter
+        spacing: 10
+        Text {
+          anchors.verticalCenter: parent.verticalCenter
+          text: propertiesSheet.text("mode")
+          color: Theme.cGreen
+          font.family: Theme.fontMono
+          font.pixelSize: 12
+          font.letterSpacing: 1.5
+        }
+        Rectangle {
+          anchors.verticalCenter: parent.verticalCenter
+          width: octal.implicitWidth + 12
+          height: 20
+          color: "transparent"
+          border.width: 1
+          border.color: Theme.cLine
+          Text {
+            id: octal
+            anchors.centerIn: parent
+            text: (propertiesSheet.mode & 511).toString(8).padStart(3, "0")
+            color: Theme.cMuted
+            font.family: Theme.fontMono
+            font.pixelSize: 10
+          }
+        }
       }
     }
 
@@ -1998,11 +2011,12 @@ ApplicationWindow {
         model: ["", "Read", "Write", propertiesSheet.number("directory") === 1 ? "Enter" : "Run"]
         delegate: Text {
           required property var modelData
-          width: modelData.length === 0 ? 94 : 70
-          text: modelData
-          color: Theme.inkDim
-          font.family: Theme.family
-          font.pixelSize: 11
+          width: modelData.length === 0 ? 110 : 70
+          text: modelData.toUpperCase()
+          color: Theme.cMuted
+          font.family: Theme.fontMono
+          font.pixelSize: 9
+          font.letterSpacing: 2
         }
       }
       Repeater {
@@ -2016,16 +2030,16 @@ ApplicationWindow {
           delegate: Item {
             id: permCell
             required property int index
-            width: index === 0 ? 94 : 70
-            height: 24
+            width: index === 0 ? 110 : 70
+            height: 26
             readonly property int bit: index === 0 ? 0 : (4 >> (index - 1)) << permRow.shift
             Text {
               visible: permCell.index === 0
               anchors.verticalCenter: parent.verticalCenter
               text: permRow.who
-              color: Theme.ink
-              font.family: Theme.family
-              font.pixelSize: 12
+              color: Theme.cFg
+              font.family: Theme.fontHuman
+              font.pixelSize: 13
             }
             Check {
               visible: permCell.index > 0
@@ -2100,7 +2114,7 @@ ApplicationWindow {
     enabled: !root.typing && !root.trashOpen && !root.recentOpen
     // With entries held it duplicates them; with nothing held it
     // bookmarks the folder, as it always has.
-    onActivated: root.selectedCount > 0 ? root.duplicateSelected() : root.bridge.addBookmark(root.bridge.currentPath)
+    onActivated: root.filesShown && root.selectedCount > 0 ? root.duplicateSelected() : root.bridge.addBookmark(root.bridge.currentPath)
   }
 
   // ---- Bulk rename ----
@@ -2119,6 +2133,7 @@ ApplicationWindow {
     id: bulkSheet
     width: 600
     title: "Rename " + root.selectedCount + " items"
+    kicker: "Bulk rename"
     icon: "pencil"
     onOpened: bulkFirst.forceActiveFocus()
     onClosed: root.release()
@@ -2163,10 +2178,11 @@ ApplicationWindow {
       Rectangle {
         width: bulkSheet.mode.second.length > 0 ? 268 : (bulkSheet.modeKey === "number" ? 420 : 544)
         height: 40
-        radius: Theme.radiusSmall
-        color: Theme.surface
+        radius: 0
+        color: Theme.cBase
         border.width: 1
-        border.color: bulkFirst.activeFocus ? Theme.outline : Theme.outlineSoft
+        border.color: bulkFirst.activeFocus ? Theme.cGreen : Theme.cLine
+        Rectangle { visible: bulkFirst.activeFocus; width: 2; height: parent.height; color: Theme.cGreen }
         TextInput {
           id: bulkFirst
           anchors.fill: parent
@@ -2175,7 +2191,7 @@ ApplicationWindow {
           verticalAlignment: TextInput.AlignVCenter
           clip: true
           color: Theme.ink
-          selectionColor: Theme.controlHigh
+          selectionColor: Theme.wash(Theme.cGreen, 0.35)
           font.family: Theme.family
           font.pixelSize: Theme.text
           onTextChanged: bulkSheet.update()
@@ -2193,10 +2209,11 @@ ApplicationWindow {
         visible: bulkSheet.mode.second.length > 0
         width: 268
         height: 40
-        radius: Theme.radiusSmall
-        color: Theme.surface
+        radius: 0
+        color: Theme.cBase
         border.width: 1
-        border.color: bulkSecond.activeFocus ? Theme.outline : Theme.outlineSoft
+        border.color: bulkSecond.activeFocus ? Theme.cGreen : Theme.cLine
+        Rectangle { visible: bulkSecond.activeFocus; width: 2; height: parent.height; color: Theme.cGreen }
         TextInput {
           id: bulkSecond
           anchors.fill: parent
@@ -2205,7 +2222,7 @@ ApplicationWindow {
           verticalAlignment: TextInput.AlignVCenter
           clip: true
           color: Theme.ink
-          selectionColor: Theme.controlHigh
+          selectionColor: Theme.wash(Theme.cGreen, 0.35)
           font.family: Theme.family
           font.pixelSize: Theme.text
           onTextChanged: bulkSheet.update()
@@ -2329,6 +2346,7 @@ ApplicationWindow {
     id: appPicker
     width: 460
     title: "Open with"
+    kicker: "Applications"
     icon: "external-link"
     onOpened: appFilter.forceActiveFocus()
     onClosed: root.release()
@@ -2349,10 +2367,11 @@ ApplicationWindow {
     Rectangle {
       width: parent.width
       height: 40
-      radius: Theme.radiusSmall
-      color: Theme.surface
+      radius: 0
+      color: Theme.cBase
       border.width: 1
-      border.color: appFilter.activeFocus ? Theme.outline : Theme.outlineSoft
+      border.color: appFilter.activeFocus ? Theme.cGreen : Theme.cLine
+      Rectangle { visible: appFilter.activeFocus; width: 2; height: parent.height; color: Theme.cGreen }
       TextInput {
         id: appFilter
         anchors.fill: parent
@@ -2361,7 +2380,7 @@ ApplicationWindow {
         verticalAlignment: TextInput.AlignVCenter
         clip: true
         color: Theme.ink
-        selectionColor: Theme.controlHigh
+        selectionColor: Theme.wash(Theme.cGreen, 0.35)
         selectedTextColor: Theme.ink
         font.family: Theme.family
         font.pixelSize: Theme.text
@@ -2513,6 +2532,9 @@ ApplicationWindow {
     property int row: -1
     property string template: ""
     width: 440
+    kicker: namePrompt.mode === "rename" ? "Rename"
+      : namePrompt.mode === "bookmark" ? "Bookmark"
+      : namePrompt.mode === "compress" ? "Archive" : "Create"
     title: namePrompt.mode === "rename" ? "Rename"
       : namePrompt.mode === "bookmark" ? "Bookmark name"
       : namePrompt.mode === "compress" ? "Compress"
@@ -2551,10 +2573,11 @@ ApplicationWindow {
     Rectangle {
       width: parent.width
       height: 40
-      radius: Theme.radiusSmall
-      color: Theme.surface
+      radius: 0
+      color: Theme.cBase
       border.width: 1
-      border.color: promptField.activeFocus ? Theme.outline : Theme.outlineSoft
+      border.color: promptField.activeFocus ? Theme.cGreen : Theme.cLine
+      Rectangle { visible: promptField.activeFocus; width: 2; height: parent.height; color: Theme.cGreen }
       TextInput {
         id: promptField
         anchors.fill: parent
@@ -2563,7 +2586,7 @@ ApplicationWindow {
         verticalAlignment: TextInput.AlignVCenter
         clip: true
         color: Theme.ink
-        selectionColor: Theme.controlHigh
+        selectionColor: Theme.wash(Theme.cGreen, 0.35)
         selectedTextColor: Theme.ink
         font.family: Theme.family
         font.pixelSize: Theme.text
@@ -2594,7 +2617,7 @@ ApplicationWindow {
 
   Shortcut {
     sequence: "F2"
-    enabled: !namePrompt.opened
+    enabled: !root.typing && root.filesShown
     onActivated: root.selectedCount > 1 ? root.beginBulkRename() : root.beginRename(root.firstSelectedRow())
   }
 
@@ -2672,8 +2695,28 @@ ApplicationWindow {
   function displayIndex(row) { return root.rows.indexOf(row) }
 
   function columns() {
-    return root.view === "grid"
-      ? Math.max(1, Math.floor(gridBrowser.width / gridBrowser.cellWidth)) : 1
+    return root.view === "grid" ? root.gridColumns : 1
+  }
+
+  // Up and Down in the grid step a line of cards, keeping the column and
+  // passing over the headings between the folders and the files.
+  function moveLine(step, extend) {
+    const at = root.displayIndex(root.focusRow)
+    if (root.view !== "grid" || at < 0) {
+      root.moveFocus(step * root.columns(), extend)
+      return
+    }
+    const layout = root.gridLayout
+    const here = layout.place[at]
+    let l = here.line + step
+    while (l >= 0 && l < layout.lines.length && layout.lines[l].head.length > 0)
+      l += step
+    if (l < 0 || l >= layout.lines.length) {
+      root.focusOn(step > 0 ? root.rows.length - 1 : 0, extend)
+      return
+    }
+    const line = layout.lines[l]
+    root.focusOn(line.first + Math.min(here.column, line.cards.length - 1), extend)
   }
 
   // Move the focus `delta` places in display order. With `extend` the
@@ -2699,15 +2742,22 @@ ApplicationWindow {
     } else {
       root.bridge.selectRows([row])
     }
-    if (root.view === "grid")
-      gridBrowser.positionViewAtIndex(index, GridView.Contain)
+    if (root.view === "grid") {
+      const place = root.gridLayout.place[index]
+      if (place) {
+        // Bring the heading into view with the first line under it.
+        if (place.line > 0 && root.gridLayout.lines[place.line - 1].head.length > 0)
+          gridBrowser.positionViewAtIndex(place.line - 1, ListView.Contain)
+        gridBrowser.positionViewAtIndex(place.line, ListView.Contain)
+      }
+    }
     else
       listBrowser.positionViewAtIndex(index, ListView.Contain)
   }
 
   function pageSize() {
     const view = root.view === "grid" ? gridBrowser : listBrowser
-    const pitch = root.view === "grid" ? gridBrowser.cellHeight : root.rowHeight
+    const pitch = root.view === "grid" ? root.gridCellHeight : root.rowHeight
     return Math.max(1, Math.floor(view.height / pitch)) * root.columns()
   }
 
@@ -2747,6 +2797,8 @@ ApplicationWindow {
   }
 
   function findTyped(text) {
+    if (!root.filesShown)
+      return
     root.typed += text.toLowerCase()
     typeAhead.restart()
     for (let i = 0; i < root.rows.length; i++)
@@ -2776,27 +2828,27 @@ ApplicationWindow {
                  || emptyConfirm.opened || appPicker.opened || propertiesSheet.opened
                  || bulkSheet.opened || pickName.editing || root.inlineKind !== ""
 
-  Shortcut { sequences: ["Down"]; enabled: !root.typing; onActivated: root.moveFocus(root.columns(), false) }
-  Shortcut { sequences: ["Up"]; enabled: !root.typing; onActivated: root.moveFocus(-root.columns(), false) }
-  Shortcut { sequences: ["Shift+Down"]; enabled: !root.typing; onActivated: root.moveFocus(root.columns(), true) }
-  Shortcut { sequences: ["Shift+Up"]; enabled: !root.typing; onActivated: root.moveFocus(-root.columns(), true) }
-  Shortcut { sequences: ["Right"]; enabled: !root.typing && root.view === "grid"; onActivated: root.moveFocus(1, false) }
-  Shortcut { sequences: ["Left"]; enabled: !root.typing && root.view === "grid"; onActivated: root.moveFocus(-1, false) }
-  Shortcut { sequences: ["Shift+Right"]; enabled: !root.typing && root.view === "grid"; onActivated: root.moveFocus(1, true) }
-  Shortcut { sequences: ["Shift+Left"]; enabled: !root.typing && root.view === "grid"; onActivated: root.moveFocus(-1, true) }
-  Shortcut { sequences: ["Home"]; enabled: !root.typing; onActivated: if (root.rows.length > 0) root.focusOn(0, false) }
-  Shortcut { sequences: ["End"]; enabled: !root.typing; onActivated: if (root.rows.length > 0) root.focusOn(root.rows.length - 1, false) }
-  Shortcut { sequences: ["Shift+Home"]; enabled: !root.typing; onActivated: if (root.rows.length > 0) root.focusOn(0, true) }
-  Shortcut { sequences: ["Shift+End"]; enabled: !root.typing; onActivated: if (root.rows.length > 0) root.focusOn(root.rows.length - 1, true) }
-  Shortcut { sequences: ["PgDown"]; enabled: !root.typing; onActivated: root.moveFocus(root.pageSize(), false) }
-  Shortcut { sequences: ["PgUp"]; enabled: !root.typing; onActivated: root.moveFocus(-root.pageSize(), false) }
-  Shortcut { sequences: ["Return", "Enter"]; enabled: !root.typing && root.query.length === 0; onActivated: root.activateSelection() }
+  Shortcut { sequences: ["Down"]; enabled: !root.typing && root.filesShown; onActivated: root.moveLine(1, false) }
+  Shortcut { sequences: ["Up"]; enabled: !root.typing && root.filesShown; onActivated: root.moveLine(-1, false) }
+  Shortcut { sequences: ["Shift+Down"]; enabled: !root.typing && root.filesShown; onActivated: root.moveLine(1, true) }
+  Shortcut { sequences: ["Shift+Up"]; enabled: !root.typing && root.filesShown; onActivated: root.moveLine(-1, true) }
+  Shortcut { sequences: ["Right"]; enabled: !root.typing && root.filesShown && root.view === "grid"; onActivated: root.moveFocus(1, false) }
+  Shortcut { sequences: ["Left"]; enabled: !root.typing && root.filesShown && root.view === "grid"; onActivated: root.moveFocus(-1, false) }
+  Shortcut { sequences: ["Shift+Right"]; enabled: !root.typing && root.filesShown && root.view === "grid"; onActivated: root.moveFocus(1, true) }
+  Shortcut { sequences: ["Shift+Left"]; enabled: !root.typing && root.filesShown && root.view === "grid"; onActivated: root.moveFocus(-1, true) }
+  Shortcut { sequences: ["Home"]; enabled: !root.typing && root.filesShown; onActivated: if (root.rows.length > 0) root.focusOn(0, false) }
+  Shortcut { sequences: ["End"]; enabled: !root.typing && root.filesShown; onActivated: if (root.rows.length > 0) root.focusOn(root.rows.length - 1, false) }
+  Shortcut { sequences: ["Shift+Home"]; enabled: !root.typing && root.filesShown; onActivated: if (root.rows.length > 0) root.focusOn(0, true) }
+  Shortcut { sequences: ["Shift+End"]; enabled: !root.typing && root.filesShown; onActivated: if (root.rows.length > 0) root.focusOn(root.rows.length - 1, true) }
+  Shortcut { sequences: ["PgDown"]; enabled: !root.typing && root.filesShown; onActivated: root.moveFocus(root.pageSize(), false) }
+  Shortcut { sequences: ["PgUp"]; enabled: !root.typing && root.filesShown; onActivated: root.moveFocus(-root.pageSize(), false) }
+  Shortcut { sequences: ["Return", "Enter"]; enabled: !root.typing && root.filesShown && root.query.length === 0; onActivated: root.activateSelection() }
   Shortcut { sequences: ["Backspace", "Alt+Up"]; enabled: !root.typing; onActivated: root.bridge.up() }
   Shortcut { sequences: ["Alt+Left", "Back"]; enabled: !root.typing; onActivated: root.bridge.back() }
   Shortcut { sequences: ["Alt+Right", "Forward"]; enabled: !root.typing; onActivated: root.bridge.forward() }
   Shortcut { sequences: ["F5", "Ctrl+R"]; enabled: !root.typing; onActivated: root.bridge.refresh() }
-  Shortcut { sequences: [StandardKey.SelectAll]; enabled: !root.typing; onActivated: root.selectAll() }
-  Shortcut { sequences: ["Ctrl+Space"]; enabled: !root.typing && root.focusRow >= 0; onActivated: root.bridge.toggleSelection(root.focusRow) }
+  Shortcut { sequences: [StandardKey.SelectAll]; enabled: !root.typing && root.filesShown; onActivated: root.selectAll() }
+  Shortcut { sequences: ["Ctrl+Space"]; enabled: !root.typing && root.filesShown && root.focusRow >= 0; onActivated: root.bridge.toggleSelection(root.focusRow) }
   Shortcut {
     sequences: ["Escape"]
     enabled: !root.typing
@@ -2816,15 +2868,15 @@ ApplicationWindow {
       root.release()
     }
   }
-  Shortcut { sequences: ["Delete"]; enabled: !root.typing && root.selectedCount > 0; onActivated: root.bridge.trashSelected() }
-  Shortcut { sequences: ["Shift+Delete"]; enabled: !root.typing && root.selectedCount > 0; onActivated: deleteConfirm.open() }
+  Shortcut { sequences: ["Delete"]; enabled: !root.typing && root.filesShown && root.selectedCount > 0; onActivated: root.confirmTrash() }
+  Shortcut { sequences: ["Shift+Delete"]; enabled: !root.typing && root.filesShown && root.selectedCount > 0; onActivated: root.confirmDelete() }
   Shortcut { sequences: ["Ctrl+L", "F6"]; enabled: !root.typing; onActivated: root.editPath() }
   Shortcut { sequences: [StandardKey.Find, "Ctrl+K"]; enabled: !root.typing; onActivated: root.openSearch() }
   // The context menu from the keyboard: for the held entry, or for the
   // folder when nothing is held.
   Shortcut {
     sequences: ["Menu", "Shift+F10"]
-    enabled: !root.typing
+    enabled: !root.typing && root.filesShown
     onActivated: {
       const row = root.focusRow >= 0 && root.bridge.entrySelected(root.focusRow)
         ? root.focusRow : root.firstSelectedRow()
@@ -2838,14 +2890,147 @@ ApplicationWindow {
   }
   Shortcut { sequences: [StandardKey.Undo]; enabled: !root.typing; onActivated: root.bridge.undo() }
   Shortcut { sequences: ["Ctrl+B"]; enabled: !root.typing; onActivated: root.toggleRail() }
+  Shortcut { sequences: ["Ctrl+I"]; enabled: !root.typing; onActivated: root.togglePreview() }
   Shortcut { sequences: ["Ctrl+1"]; onActivated: root.view = "list" }
   Shortcut { sequences: ["Ctrl+2"]; onActivated: root.view = "grid" }
 
   // Permanent deletion cannot be undone, so it always asks.
+  // ---- Move to trash, asked first ----
+  function confirmTrash() {
+    if (root.filesShown && root.selectedCount > 0)
+      trashConfirm.open()
+  }
+
+  function confirmDelete() {
+    if (root.filesShown && root.selectedCount > 0)
+      deleteConfirm.open()
+  }
+
+  Sheet {
+    id: trashConfirm
+    width: 460
+    title: root.selectedCount === 1 ? "Move to Trash?" : "Move " + root.selectedCount + " items to Trash?"
+    kicker: "Alert"
+    danger: true
+    icon: "trash-2"
+    // The held rows, read when the dialog opens.
+    property var held: []
+    onAboutToShow: {
+      const picked = []
+      for (let i = 0; i < root.rows.length; ++i)
+        if (root.bridge.entrySelected(root.rows[i]))
+          picked.push(root.rows[i])
+      trashConfirm.held = picked
+    }
+    onOpened: trashYes.forceActiveFocus()
+    onClosed: root.release()
+
+    // The alert strip: what is about to go, and that it can come back.
+    Rectangle {
+      width: parent.width
+      height: alertText.implicitHeight + 24
+      color: Qt.rgba(Theme.cRed.r, Theme.cRed.g, Theme.cRed.b, 0.08)
+      border.width: 1
+      border.color: Qt.rgba(Theme.cRed.r, Theme.cRed.g, Theme.cRed.b, 0.4)
+      Rectangle { width: 3; height: parent.height; color: Theme.cRed }
+      Column {
+        id: alertText
+        x: 16
+        width: parent.width - 30
+        anchors.verticalCenter: parent.verticalCenter
+        spacing: 5
+        Text {
+          text: { void root.revision; return root.bridge.heldLine().toUpperCase() }
+          color: Theme.cRed
+          font.family: Theme.fontMono
+          font.pixelSize: 10
+          font.bold: true
+          font.letterSpacing: 2
+        }
+        Text {
+          width: parent.width
+          wrapMode: Text.Wrap
+          text: "They can be restored from the Trash until it is emptied."
+          color: Theme.cFg
+          font.family: Theme.fontHuman
+          font.pixelSize: 13
+        }
+      }
+    }
+
+    // The first few held names with their type tags.
+    Column {
+      width: parent.width
+      spacing: 0
+      Repeater {
+        model: trashConfirm.held.slice(0, 5)
+        delegate: Item {
+          id: heldRow
+          required property var modelData
+          readonly property string name: root.bridge.entryName(heldRow.modelData)
+          readonly property string tag: root.bridge.typeTag(heldRow.name, root.bridge.entryIsDirectory(heldRow.modelData))
+          width: parent.width
+          height: 30
+          Text {
+            width: 44
+            anchors.verticalCenter: parent.verticalCenter
+            text: heldRow.tag
+            color: Theme.typeColor(heldRow.tag)
+            font.family: Theme.fontMono
+            font.pixelSize: 9
+            font.bold: true
+            font.letterSpacing: 2
+          }
+          Text {
+            x: 50
+            width: parent.width - 50
+            anchors.verticalCenter: parent.verticalCenter
+            text: heldRow.name
+            elide: Text.ElideMiddle
+            color: Theme.cFg
+            font.family: Theme.fontHuman
+            font.pixelSize: 13
+          }
+          Rectangle { anchors.bottom: parent.bottom; width: parent.width; height: 1; color: Theme.cDead }
+        }
+      }
+      Text {
+        visible: trashConfirm.held.length > 5
+        topPadding: 8
+        text: "+ " + (trashConfirm.held.length - 5) + " MORE"
+        color: Theme.cMuted
+        font.family: Theme.fontMono
+        font.pixelSize: 9
+        font.letterSpacing: 2
+      }
+    }
+
+    buttons: [
+      TextButton {
+        text: "Cancel"
+        onClicked: trashConfirm.close()
+        Keys.onEscapePressed: trashConfirm.close()
+      },
+      TextButton {
+        id: trashYes
+        primary: true
+        danger: true
+        text: "Move to Trash"
+        onClicked: {
+          root.bridge.trashSelected()
+          trashConfirm.close()
+        }
+        Keys.onEscapePressed: trashConfirm.close()
+      }
+    ]
+  }
+
   Sheet {
     id: deleteConfirm
     width: 440
     title: "Delete permanently?"
+    kicker: "Delete"
+    danger: true
     icon: "trash-2"
     onOpened: deleteYes.forceActiveFocus()
     onClosed: root.release()
@@ -2876,6 +3061,7 @@ ApplicationWindow {
       TextButton {
         id: deleteYes
         primary: true
+        danger: true
         text: "Delete"
         onClicked: {
           root.bridge.deleteSelected()
@@ -2891,19 +3077,19 @@ ApplicationWindow {
   // also holds Shift+Delete, which here deletes.
   Shortcut {
     sequences: ["Ctrl+X"]
-    enabled: !root.typing
+    enabled: !root.typing && root.filesShown
     onActivated: root.bridge.offerSelected(true)
   }
 
   Shortcut {
     sequences: ["Ctrl+C", "Ctrl+Insert"]
-    enabled: !root.typing
+    enabled: !root.typing && root.filesShown
     onActivated: root.bridge.offerSelected(false)
   }
 
   Shortcut {
     sequences: ["Ctrl+V", "Shift+Insert"]
-    enabled: !root.typing
+    enabled: !root.typing && !root.trashOpen && !root.recentOpen
     onActivated: root.bridge.pasteFiles()
   }
 
@@ -3999,6 +4185,19 @@ ApplicationWindow {
       visible: !root.trashOpen && !root.recentOpen && root.width >= 1000
       Tab { height: parent.height; text: "Grid"; active: root.view === "grid"; onClicked: root.view = "grid" }
       Tab { height: parent.height; text: "List"; active: root.view !== "grid"; onClicked: root.view = "list" }
+      Item { width: 12; height: parent.height }
+      // Shows or hides the right-hand panel, as Collapse does the left.
+      IconButton {
+        anchors.verticalCenter: parent.verticalCenter
+        implicitWidth: 32
+        implicitHeight: 32
+        bare: true
+        on: root.previewWanted
+        icon: "panel-right"
+        iconSize: 16
+        hint: (root.previewWanted ? "Hide" : "Show") + " the side panel (Ctrl+I)"
+        onClicked: root.togglePreview()
+      }
     }
 
     // ---- What to make ----
@@ -4594,6 +4793,19 @@ ApplicationWindow {
           }
           trailing: root.sortKey.toUpperCase() + (root.sortAscending ? "  ▲" : "  ▼")
           onTrailingClicked: root.applySort(root.sortKey)
+          // The card size, while the grid shows.
+          tools: [
+            HudChoice { visible: root.view === "grid"; text: "Large"; active: !root.gridCompact; onPicked: root.gridCompact = false },
+            Text {
+              visible: root.view === "grid"
+              anchors.verticalCenter: parent.verticalCenter
+              text: "/"
+              color: Theme.cLine
+              font.family: Theme.fontMono
+              font.pixelSize: 11
+            },
+            HudChoice { visible: root.view === "grid"; text: "Compact"; active: root.gridCompact; onPicked: root.gridCompact = true }
+          ]
         }
 
         Item {
@@ -4951,49 +5163,87 @@ ApplicationWindow {
 
         // What can be done with the held entries, floating over the
         // foot of the pane while anything is held.
-        Rectangle {
+        Item {
           id: selectionDock
           z: 20
           anchors.horizontalCenter: parent.horizontalCenter
           anchors.bottom: parent.bottom
           anchors.bottomMargin: 18
           visible: root.selectedCount > 0 && !root.trashOpen && !root.recentOpen && !root.homeOpen && !root.deepSearch
-          width: dockRow.implicitWidth + 20
-          height: 50
-          radius: 0
-          color: Theme.cPanel
-          border.width: 1
-          border.color: Theme.cLine
-          Rectangle { width: 2; height: parent.height; color: Theme.cGreen }
+          // Labels fold away when the pane cannot fit them.
+          readonly property bool compact: parent.width < 640
+          width: dockRow.implicitWidth + 16
+          height: 58
+
+          ChamferPanel { anchors.fill: parent; cut: 10 }
+          CornerBrackets {
+            anchors.fill: parent
+            anchors.margins: 5
+            size: 7
+            weight: 1
+            bottomRight: false
+          }
 
           Row {
             id: dockRow
             anchors.centerIn: parent
-            spacing: 4
+            spacing: 2
 
-            Text {
+            // How much is held, and what it adds up to.
+            Column {
               anchors.verticalCenter: parent.verticalCenter
               leftPadding: 10
-              rightPadding: 12
-              textFormat: Text.StyledText
-              text: "<font color='" + Theme.cGreen + "'>" + root.pad2(root.selectedCount) + "</font>  HELD"
-              color: Theme.cFg
-              font.family: Theme.fontMono
-              font.pixelSize: 11
-              font.bold: true
-              font.letterSpacing: 3
+              rightPadding: 14
+              spacing: 3
+              Row {
+                spacing: 7
+                Text {
+                  id: heldCount
+                  text: root.pad2(root.selectedCount)
+                  color: Theme.cGreen
+                  font.family: Theme.fontBrand
+                  font.pixelSize: 20
+                  font.weight: Font.ExtraBold
+                }
+                Text {
+                  anchors.baseline: heldCount.baseline
+                  text: "HELD"
+                  color: Theme.cFg
+                  font.family: Theme.fontMono
+                  font.pixelSize: 10
+                  font.bold: true
+                  font.letterSpacing: 3
+                }
+              }
+              Text {
+                visible: !selectionDock.compact
+                text: { void root.revision; return root.bridge.heldLine().toUpperCase() }
+                color: Theme.cMuted
+                font.family: Theme.fontMono
+                font.pixelSize: 8
+                font.letterSpacing: 1.5
+              }
             }
-            IconButton { icon: "scissors"; hint: "Cut (Ctrl+X)"; onClicked: root.bridge.offerSelected(true) }
-            IconButton { icon: "copy"; hint: "Copy (Ctrl+C)"; onClicked: root.bridge.offerSelected(false) }
-            IconButton {
+            Rectangle { width: 1; height: 30; color: Theme.cDead; anchors.verticalCenter: parent.verticalCenter }
+            Item { width: 4; height: 1 }
+            DockAction { compact: selectionDock.compact; icon: "scissors"; label: "Cut"; hint: "Cut (Ctrl+X)"; onClicked: root.bridge.offerSelected(true) }
+            DockAction { compact: selectionDock.compact; icon: "copy"; label: "Copy"; hint: "Copy (Ctrl+C)"; onClicked: root.bridge.offerSelected(false) }
+            DockAction {
+              compact: selectionDock.compact
               icon: "pencil"
+              label: "Rename"
               hint: "Rename (F2)"
               onClicked: root.selectedCount > 1 ? root.beginBulkRename() : root.beginRename(root.firstSelectedRow())
             }
-            IconButton { icon: "info"; hint: "Properties (Alt+Enter)"; enabled: root.selectedCount === 1; onClicked: root.showProperties(root.firstSelectedRow()) }
-            IconButton { icon: "trash-2"; hint: "Move to Trash (Delete)"; onClicked: root.bridge.trashSelected() }
-            Rectangle { width: 1; height: 22; color: Theme.cDead; anchors.verticalCenter: parent.verticalCenter }
-            IconButton { icon: "x"; hint: "Let go (Escape)"; onClicked: root.bridge.clearSelection() }
+            DockAction { compact: selectionDock.compact; icon: "info"; label: "Info"; hint: "Properties (Alt+Enter)"; enabled: root.selectedCount === 1; onClicked: root.showProperties(root.firstSelectedRow()) }
+            Item { width: 4; height: 1 }
+            Rectangle { width: 1; height: 30; color: Theme.cDead; anchors.verticalCenter: parent.verticalCenter }
+            Item { width: 4; height: 1 }
+            DockAction { compact: selectionDock.compact; icon: "trash-2"; label: "Trash"; hint: "Move to Trash (Delete)"; danger: true; onClicked: root.confirmTrash() }
+            Item { width: 4; height: 1 }
+            Rectangle { width: 1; height: 30; color: Theme.cDead; anchors.verticalCenter: parent.verticalCenter }
+            Item { width: 2; height: 1 }
+            DockAction { compact: true; icon: "x"; hint: "Let go (Escape)"; onClicked: root.bridge.clearSelection() }
           }
         }
 
@@ -5976,7 +6226,7 @@ ApplicationWindow {
         }
 
         // ---- Grid ----
-        GridView {
+        ListView {
           id: gridBrowser
           anchors.left: parent.left
           anchors.right: parent.right
@@ -5985,9 +6235,10 @@ ApplicationWindow {
           anchors.margins: 0
           visible: !root.deepSearch && !root.recentOpen && !root.trashOpen && !root.homeOpen && root.view === "grid" && root.rows.length > 0
           clip: true
-          model: root.rows
-          cellWidth: Math.floor(width / Math.max(2, Math.floor(width / 200)))
-          cellHeight: 170
+          // Cards on a fixed pitch, in lines under a heading per kind.
+          readonly property real cellWidth: Math.floor(width / root.gridColumns)
+          readonly property real cellHeight: root.gridCellHeight
+          model: root.gridLayout.lines
           boundsBehavior: Flickable.StopAtBounds
           // Resizing changes the layout constantly. Holding a screen
           // of delegates either side keeps that from rebuilding them,
@@ -6041,236 +6292,288 @@ ApplicationWindow {
           }
 
           delegate: Item {
-            id: tileHost
-            required property int modelData
-            readonly property int entry: modelData
-            readonly property bool selected: {
-              void root.revision
-              return root.sweepMark[entry] === true || root.bridge.entrySelected(entry)
-            }
-            readonly property bool folder: {
-              void root.revision
-              return root.bridge.entryIsDirectory(entry)
-            }
-            readonly property string name: {
-              void root.revision
-              return root.bridge.entryName(entry)
-            }
-            readonly property string thumbnail: {
-              void root.revision
-              return tileHost.folder ? "" : root.bridge.entryThumbnail(tileHost.entry)
-            }
-            readonly property bool pictured: tileHost.thumbnail.length > 0 && cardPicture.status === Image.Ready
+            id: gridLine
+            required property var modelData
+            readonly property bool heading: gridLine.modelData.head.length > 0
+            width: gridBrowser.width
+            height: gridLine.heading ? root.gridHeadHeight : gridBrowser.cellHeight
 
-            width: gridBrowser.cellWidth
-            height: gridBrowser.cellHeight
-            opacity: root.isHidden(tileHost.name) ? 0.5 : 1
-
-            readonly property string tag: root.bridge.typeTag(tileHost.name, tileHost.folder)
-
-            // The Store's app card: the type tag set large, the
-            // name, what it is, and a flag at the foot.
-            Item {
-              id: card
-              anchors.fill: parent
-              anchors.margins: 7
-              clip: true
-
-              // The panel outline: a cut top-right corner with its accent
-              // edge and a bracket at the top left, as the storage gauge.
-              ChamferPanel {
-                anchors.fill: parent
-                fill: tileHost.selected ? Theme.cWash : (tileMouse.containsMouse ? Theme.cDim : Theme.cPanel)
-                stroke: "transparent"
-                accentEdge: false
-              }
-
-              // A picture or video fills the top of its card.
-              Image {
-                id: cardPicture
-                anchors.left: parent.left
-                anchors.right: parent.right
-                anchors.top: parent.top
-                anchors.margins: 1
-                height: parent.height * 0.42
-                visible: tileHost.pictured
-                source: tileHost.thumbnail
-                fillMode: Image.PreserveAspectCrop
-                sourceSize: Qt.size(width * 2, height * 2)
-                asynchronous: true
-              }
-              ChamferPanel {
-                anchors.fill: parent
-                fill: "transparent"
-                backdrop: Theme.cBase
-                stroke: tileHost.selected ? Theme.cGreen
-                      : root.focusRow === tileHost.entry || tileMouse.containsMouse ? Theme.cLine : Theme.cDead
-              }
-              CornerBrackets {
-                anchors.fill: parent
-                anchors.margins: 6
-                size: 9
-                weight: 1
-                bottomLeft: false
-                bottomRight: false
-              }
-
+            // The heading over a run: FOLDERS 04, FILES 35.
+            Row {
+              id: gridHead
+              visible: gridLine.heading
+              x: 7
+              anchors.bottom: parent.bottom
+              anchors.bottomMargin: 12
+              spacing: 10
               Text {
-                x: 18
-                y: 16
-                visible: !tileHost.pictured
-                text: tileHost.tag
-                color: Theme.typeColor(tileHost.tag)
-                font.family: Theme.fontBrand
-                font.pixelSize: 26
-                font.weight: Font.ExtraBold
+                text: gridLine.modelData.head.toUpperCase()
+                color: Theme.cMuted
+                font.family: Theme.fontMono
+                font.pixelSize: 10
+                font.bold: true
+                font.letterSpacing: 3
               }
-
-              Column {
-                anchors.left: parent.left
-                anchors.right: parent.right
-                anchors.bottom: cardFlag.top
-                anchors.leftMargin: 18
-                anchors.rightMargin: 18
-                anchors.bottomMargin: 14
-                spacing: 5
-                Text {
-                  id: cardName
-                  width: parent.width
-                  text: tileHost.name
-                  elide: Text.ElideMiddle
-                  color: Theme.cFg
-                  font.family: Theme.fontHuman
-                  font.pixelSize: 14
-                  font.weight: Font.DemiBold
-                }
-                Text {
-                  width: parent.width
-                  elide: Text.ElideRight
-                  text: {
-                    void root.revision
-                    const when = root.bridge.stampText(root.bridge.entryModified(tileHost.entry))
-                    if (tileHost.folder) {
-                      const held = root.bridge.entryTotal(root.bridge.entryPath(tileHost.entry), root.showHidden)
-                      return (held < 0 ? "Folder" : held + (held === 1 ? " item" : " items")) + "  ·  " + when
-                    }
-                    return root.bridge.entryDetail(tileHost.entry) + "  ·  " + when
-                  }
-                  color: Theme.cMuted
-                  font.family: Theme.fontHuman
-                  font.pixelSize: 12
-                }
-              }
-
-              Row {
-                id: cardFlag
-                anchors.left: parent.left
-                anchors.bottom: parent.bottom
-                anchors.leftMargin: 18
-                anchors.bottomMargin: 16
-                spacing: 6
-                Rectangle { width: 6; height: 6; color: Theme.typeColor(tileHost.tag); anchors.verticalCenter: parent.verticalCenter }
-                Text {
-                  text: tileHost.tag
-                  color: Theme.typeColor(tileHost.tag)
-                  font.family: Theme.fontMono
-                  font.pixelSize: 9
-                  font.letterSpacing: 2
-                  font.bold: true
-                }
-                Rectangle { width: 6; height: 6; color: Theme.typeColor(tileHost.tag); anchors.verticalCenter: parent.verticalCenter }
+              Text {
+                text: root.pad2(gridLine.modelData.count)
+                color: Theme.cGreen
+                font.family: Theme.fontMono
+                font.pixelSize: 10
+                font.bold: true
+                font.letterSpacing: 2
               }
             }
+            Rectangle {
+              visible: gridLine.heading
+              anchors.left: gridHead.right
+              anchors.leftMargin: 14
+              anchors.right: parent.right
+              anchors.rightMargin: 7
+              anchors.verticalCenter: gridHead.verticalCenter
+              height: 1
+              color: Theme.cDead
+            }
 
-              // A folder takes what is dropped on it.
-              DropArea {
-                anchors.fill: parent
-                enabled: root.bridge.entryIsDirectory(tileHost.entry) && !tileHost.selected
-                onDropped: function (drop) { root.dropInto(drop, root.bridge.entryPath(tileHost.entry)) }
-                Rectangle {
+            Repeater {
+              model: gridLine.modelData.cards
+              delegate: Item {
+                id: tileHost
+                required property int modelData
+                required property int index
+                x: tileHost.index * gridBrowser.cellWidth
+                readonly property int entry: modelData
+                readonly property bool selected: {
+                  void root.revision
+                  return root.sweepMark[entry] === true || root.bridge.entrySelected(entry)
+                }
+                readonly property bool folder: {
+                  void root.revision
+                  return root.bridge.entryIsDirectory(entry)
+                }
+                readonly property string name: {
+                  void root.revision
+                  return root.bridge.entryName(entry)
+                }
+                readonly property string thumbnail: {
+                  void root.revision
+                  return tileHost.folder ? "" : root.bridge.entryThumbnail(tileHost.entry)
+                }
+                readonly property bool pictured: tileHost.thumbnail.length > 0 && cardPicture.status === Image.Ready
+
+                width: gridBrowser.cellWidth
+                height: gridBrowser.cellHeight
+                opacity: root.isHidden(tileHost.name) ? 0.5 : 1
+
+                readonly property string tag: root.bridge.typeTag(tileHost.name, tileHost.folder)
+                // Compact cards keep every part, set smaller and closer.
+                readonly property bool compact: root.gridCompact
+                readonly property int inset: tileHost.compact ? 13 : 18
+
+                // The Store's app card: the type tag set large, the
+                // name, what it is, and a flag at the foot.
+                Item {
+                  id: card
                   anchors.fill: parent
-                  visible: parent.containsDrag
-                  color: "transparent"
-                  radius: 0
-                  border.width: 1
-                  border.color: Theme.highlight
-                }
-              }
+                  anchors.margins: 7
+                  clip: true
 
-
-              MouseArea {
-                id: tileMouse
-                anchors.fill: parent
-                hoverEnabled: true
-                cursorShape: Qt.PointingHandCursor
-                preventStealing: true
-                acceptedButtons: Qt.LeftButton | Qt.RightButton
-                onPressed: function (mouse) {
-                  if (mouse.button !== Qt.LeftButton)
-                    return
-                  const at = tileMouse.mapToItem(gridBrowser.contentItem, mouse.x, mouse.y)
-                  if (root.armDrag(tileHost.entry))
-                    return
-                  root.sweepBegin(at.x, at.y)
-                }
-                onPositionChanged: function (mouse) {
-                  if (!tileMouse.pressed || !(tileMouse.pressedButtons & Qt.LeftButton))
-                    return
-                  const at = tileMouse.mapToItem(gridBrowser.contentItem, mouse.x, mouse.y)
-                  if (root.dragArmed) {
-                    root.followDrag(at.x, at.y)
-                    return
+                  // The panel outline: a cut top-right corner with its accent
+                  // edge and a bracket at the top left, as the storage gauge.
+                  ChamferPanel {
+                    anchors.fill: parent
+                    fill: tileHost.selected ? Theme.cWash : (tileMouse.containsMouse ? Theme.cDim : Theme.cPanel)
+                    stroke: "transparent"
+                    accentEdge: false
                   }
-                  root.sweepMove(at.x, at.y)
-                }
-                onReleased: {
-                root.dragArmed = false
-                root.sweepRelease()
-              }
-                onClicked: function (mouse) {
-                  if (mouse.button === Qt.RightButton) {
-                    root.openEntryMenu(tileHost.entry)
-                    return
-                  }
-                  if (root.sweepConsumed())
-                    return
-                  root.pick(tileHost.entry, mouse.modifiers & (Qt.ControlModifier | Qt.ShiftModifier))
-                }
-                onDoubleClicked: root.activateRow(tileHost.entry)
-                onCanceled: root.sweepRelease()
-              }
 
-            // The bookmark star a folder card carries, and the menu.
-            IconButton {
-              anchors.right: card.right
-              anchors.rightMargin: 40
-              anchors.top: card.top
-              anchors.topMargin: 8
-              width: 28
-              height: 28
-              implicitWidth: 28
-              implicitHeight: 28
-              visible: tileHost.folder && (tileMouse.containsMouse || hovered)
-              bare: true
-              icon: "star"
-              iconSize: 15
-              hint: "Bookmark"
-              onClicked: root.bridge.addBookmark(root.bridge.entryPath(tileHost.entry))
-            }
-            IconButton {
-              anchors.right: card.right
-              anchors.top: card.top
-              anchors.margins: 8
-              width: 28
-              height: 28
-              implicitWidth: 28
-              implicitHeight: 28
-              visible: tileMouse.containsMouse || hovered || tileHost.selected
-              bare: true
-              icon: "ellipsis"
-              iconSize: 15
-              hint: "More"
-              onClicked: root.openEntryMenu(tileHost.entry)
+                  // A picture or video fills the top of its card.
+                  Image {
+                    id: cardPicture
+                    anchors.left: parent.left
+                    anchors.right: parent.right
+                    anchors.top: parent.top
+                    anchors.margins: 1
+                    height: parent.height * (tileHost.compact ? 0.36 : 0.42)
+                    visible: tileHost.pictured
+                    source: tileHost.thumbnail
+                    fillMode: Image.PreserveAspectCrop
+                    sourceSize: Qt.size(width * 2, height * 2)
+                    asynchronous: true
+                  }
+                  ChamferPanel {
+                    anchors.fill: parent
+                    fill: "transparent"
+                    backdrop: Theme.cBase
+                    stroke: tileHost.selected ? Theme.cGreen
+                          : root.focusRow === tileHost.entry || tileMouse.containsMouse ? Theme.cLine : Theme.cDead
+                  }
+                  CornerBrackets {
+                    anchors.fill: parent
+                    anchors.margins: 6
+                    size: 9
+                    weight: 1
+                    bottomLeft: false
+                    bottomRight: false
+                  }
+
+                  Text {
+                    x: tileHost.inset
+                    y: tileHost.compact ? 11 : 16
+                    visible: !tileHost.pictured
+                    text: tileHost.tag
+                    color: Theme.typeColor(tileHost.tag)
+                    font.family: Theme.fontBrand
+                    font.pixelSize: tileHost.compact ? 17 : 26
+                    font.weight: Font.ExtraBold
+                  }
+
+                  Column {
+                    anchors.left: parent.left
+                    anchors.right: parent.right
+                    anchors.bottom: cardFlag.top
+                    anchors.leftMargin: tileHost.inset
+                    anchors.rightMargin: tileHost.inset
+                    anchors.bottomMargin: tileHost.compact ? 9 : 14
+                    spacing: tileHost.compact ? 3 : 5
+                    Text {
+                      id: cardName
+                      width: parent.width
+                      text: tileHost.name
+                      elide: Text.ElideMiddle
+                      color: Theme.cFg
+                      font.family: Theme.fontHuman
+                      font.pixelSize: tileHost.compact ? 13 : 14
+                      font.weight: Font.DemiBold
+                    }
+                    Text {
+                      width: parent.width
+                      elide: Text.ElideRight
+                      text: {
+                        void root.revision
+                        const when = root.bridge.stampText(root.bridge.entryModified(tileHost.entry))
+                        if (tileHost.folder) {
+                          const held = root.bridge.entryTotal(root.bridge.entryPath(tileHost.entry), root.showHidden)
+                          return (held < 0 ? "Folder" : held + (held === 1 ? " item" : " items")) + "  ·  " + when
+                        }
+                        return root.bridge.entryDetail(tileHost.entry) + "  ·  " + when
+                      }
+                      color: Theme.cMuted
+                      font.family: Theme.fontHuman
+                      font.pixelSize: tileHost.compact ? 11 : 12
+                    }
+                  }
+
+                  Row {
+                    id: cardFlag
+                    anchors.left: parent.left
+                    anchors.bottom: parent.bottom
+                    anchors.leftMargin: tileHost.inset
+                    anchors.bottomMargin: tileHost.compact ? 11 : 16
+                    spacing: 6
+                    Rectangle { width: 6; height: 6; color: Theme.typeColor(tileHost.tag); anchors.verticalCenter: parent.verticalCenter }
+                    Text {
+                      text: tileHost.tag
+                      color: Theme.typeColor(tileHost.tag)
+                      font.family: Theme.fontMono
+                      font.pixelSize: 9
+                      font.letterSpacing: 2
+                      font.bold: true
+                    }
+                    Rectangle { width: 6; height: 6; color: Theme.typeColor(tileHost.tag); anchors.verticalCenter: parent.verticalCenter }
+                  }
+                }
+
+                  // A folder takes what is dropped on it.
+                  DropArea {
+                    anchors.fill: parent
+                    enabled: root.bridge.entryIsDirectory(tileHost.entry) && !tileHost.selected
+                    onDropped: function (drop) { root.dropInto(drop, root.bridge.entryPath(tileHost.entry)) }
+                    Rectangle {
+                      anchors.fill: parent
+                      visible: parent.containsDrag
+                      color: "transparent"
+                      radius: 0
+                      border.width: 1
+                      border.color: Theme.highlight
+                    }
+                  }
+
+
+                  MouseArea {
+                    id: tileMouse
+                    anchors.fill: parent
+                    hoverEnabled: true
+                    cursorShape: Qt.PointingHandCursor
+                    preventStealing: true
+                    acceptedButtons: Qt.LeftButton | Qt.RightButton
+                    onPressed: function (mouse) {
+                      if (mouse.button !== Qt.LeftButton)
+                        return
+                      const at = tileMouse.mapToItem(gridBrowser.contentItem, mouse.x, mouse.y)
+                      if (root.armDrag(tileHost.entry))
+                        return
+                      root.sweepBegin(at.x, at.y)
+                    }
+                    onPositionChanged: function (mouse) {
+                      if (!tileMouse.pressed || !(tileMouse.pressedButtons & Qt.LeftButton))
+                        return
+                      const at = tileMouse.mapToItem(gridBrowser.contentItem, mouse.x, mouse.y)
+                      if (root.dragArmed) {
+                        root.followDrag(at.x, at.y)
+                        return
+                      }
+                      root.sweepMove(at.x, at.y)
+                    }
+                    onReleased: {
+                    root.dragArmed = false
+                    root.sweepRelease()
+                  }
+                    onClicked: function (mouse) {
+                      if (mouse.button === Qt.RightButton) {
+                        root.openEntryMenu(tileHost.entry)
+                        return
+                      }
+                      if (root.sweepConsumed())
+                        return
+                      root.pick(tileHost.entry, mouse.modifiers & (Qt.ControlModifier | Qt.ShiftModifier))
+                    }
+                    onDoubleClicked: root.activateRow(tileHost.entry)
+                    onCanceled: root.sweepRelease()
+                  }
+
+                // The bookmark star a folder card carries, and the menu.
+                IconButton {
+                  anchors.right: card.right
+                  anchors.rightMargin: 40
+                  anchors.top: card.top
+                  anchors.topMargin: 8
+                  width: 28
+                  height: 28
+                  implicitWidth: 28
+                  implicitHeight: 28
+                  visible: tileHost.folder && (tileMouse.containsMouse || hovered)
+                  bare: true
+                  icon: "star"
+                  iconSize: 15
+                  hint: "Bookmark"
+                  onClicked: root.bridge.addBookmark(root.bridge.entryPath(tileHost.entry))
+                }
+                IconButton {
+                  anchors.right: card.right
+                  anchors.top: card.top
+                  anchors.margins: 8
+                  width: 28
+                  height: 28
+                  implicitWidth: 28
+                  implicitHeight: 28
+                  visible: tileMouse.containsMouse || hovered || tileHost.selected
+                  bare: true
+                  icon: "ellipsis"
+                  iconSize: 15
+                  hint: "More"
+                  onClicked: root.openEntryMenu(tileHost.entry)
+                }
+              }
             }
           }
         }
@@ -7328,7 +7631,13 @@ ApplicationWindow {
             HudHeader {
               width: parent.width
               title: "This folder"
-              sub: "composition"
+              // The size on disk, so it still shows with the card folded.
+              sub: {
+                void root.revision
+                if (!root.bridge.currentPath.startsWith("/"))
+                  return "composition"
+                return root.bridge.readableSize(root.bridge.folderBytes()) + (root.bridge.folderMeasuring() ? " ··" : "")
+              }
               foldable: true
               folded: root.folderFolded
               onFoldToggled: root.folderFolded = !root.folderFolded
@@ -7338,41 +7647,36 @@ ApplicationWindow {
               width: parent.width
               kinds: root.composition
               focusTag: inspector.single ? root.bridge.bucketOf(inspector.entryTag) : ""
+              format: function (bytes) { return root.bridge.readableSize(bytes) }
+              // Re-read on every revision: the count grows while it walks.
+              // A remote folder is not walked, so it shows no size.
+              bytes: { void root.revision; return root.bridge.currentPath.startsWith("/") ? root.bridge.folderBytes() : -1 }
+              files: { void root.revision; return root.bridge.folderFiles() }
+              share: { void root.revision; return root.bridge.folderShare() }
+              measuring: { void root.revision; return root.bridge.folderMeasuring() }
             }
           }
 
-          // ---- Move to trash: armed, then a second click within 3s ----
+          // ---- Move to trash, asked first in the alert dialog ----
           Item {
             id: trashLink
             visible: inspector.single && !root.trashOpen && root.asideMode === "files"
             width: parent.width
             height: visible ? 40 : 0
-            property bool armed: false
-            Timer { id: trashDisarm; interval: 3000; onTriggered: trashLink.armed = false }
             Rectangle { width: parent.width; height: 1; color: Theme.cDead }
             Text {
               anchors.left: parent.left
               anchors.bottom: parent.bottom
-              text: trashLink.armed ? "CLICK AGAIN TO TRASH" : "MOVE TO TRASH"
+              text: "MOVE TO TRASH"
               color: Theme.cRed
               font.family: Theme.fontMono
               font.pixelSize: 11
               font.letterSpacing: 3
-              font.bold: trashLink.armed
               MouseArea {
                 anchors.fill: parent
                 anchors.margins: -6
                 cursorShape: Qt.PointingHandCursor
-                onClicked: {
-                  if (!trashLink.armed) {
-                    trashLink.armed = true
-                    trashDisarm.restart()
-                    return
-                  }
-                  trashLink.armed = false
-                  trashDisarm.stop()
-                  root.bridge.trashSelected()
-                }
+                onClicked: root.confirmTrash()
               }
             }
           }

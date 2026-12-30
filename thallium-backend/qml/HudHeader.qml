@@ -14,6 +14,8 @@ Item {
   // while folded; the owner flips `folded` on `foldToggled`.
   property bool foldable: false
   property bool folded: false
+  // Small controls set before the trailing text, such as a size switch.
+  property alias tools: toolRow.data
   signal trailingClicked
   signal foldToggled
 
@@ -54,11 +56,19 @@ Item {
   Rectangle {
     anchors.left: subText.visible ? subText.right : titleText.right
     anchors.leftMargin: 12
-    anchors.right: trailingText.visible ? trailingText.left : foldButton.visible ? foldButton.left : parent.right
-    anchors.rightMargin: trailingText.visible || foldButton.visible ? 12 : 0
+    anchors.right: toolRow.width > 0 ? toolRow.left : trailingText.visible ? trailingText.left : foldButton.visible ? foldButton.left : parent.right
+    anchors.rightMargin: toolRow.width > 0 || trailingText.visible || foldButton.visible ? 12 : 0
     anchors.verticalCenter: parent.verticalCenter
     height: 1
     color: Theme.cLine
+  }
+  Row {
+    id: toolRow
+    anchors.right: trailingText.visible ? trailingText.left : foldButton.visible ? foldButton.left : parent.right
+    anchors.rightMargin: toolRow.width > 0 && (trailingText.visible || foldButton.visible) ? 18 : 0
+    anchors.top: parent.top
+    anchors.bottom: parent.bottom
+    spacing: 8
   }
   Text {
     id: trailingText
